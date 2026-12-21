@@ -1,0 +1,1084 @@
+use gtk4::gdk;
+use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::{
+    Align, Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, ContentFit,
+    CssProvider, Entry, FlowBox, Image, Label, Orientation, Picture, Scale, ScrolledWindow,
+    SelectionMode, Settings, Stack, StackTransitionType,
+};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::rc::Rc;
+
+const LOGO_PNG: &[u8] = include_bytes!("../../slick-shell/assets/logo.png");
+const ICON_SEARCH: &[u8] = include_bytes!("../../slick-shell/assets/search.png");
+const ICON_MENU: &[u8] = include_bytes!("../../slick-shell/assets/menu.png");
+const ICON_BACK: &[u8] = include_bytes!("../../slick-shell/assets/back.png");
+const ICON_NET: &[u8] = include_bytes!("../../slick-shell/assets/net.png");
+const ICON_BLUETOOTH: &[u8] = include_bytes!("../../slick-shell/assets/bluetooth.png");
+const ICON_SOUND: &[u8] = include_bytes!("../../slick-shell/assets/sound.png");
+const ICON_POWER: &[u8] = include_bytes!("../../slick-shell/assets/power.png");
+const ICON_APPEARANCE: &[u8] = include_bytes!("../../slick-shell/assets/appearance.png");
+const ICON_ABOUT: &[u8] = include_bytes!("../../slick-shell/assets/about.png");
+const CSS_LIGHT: &str = include_str!("style_light.css");
+const CSS_DARK: &str = include_str!("style_dark.css");
+
+const FOOT_LIGHT_INI: &str = "[main]\ninitial-color-theme=light\n";
+const FOOT_DARK_INI: &str = "[main]\ninitial-color-theme=dark\n";
+
+fn config_home() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        return PathBuf::from(xdg);
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/slick".into());
+    PathBuf::from(home).join(".config")
+}
+
+fn current_theme() -> String {
+    let path = config_home().join("slickos/theme");
+    match fs::read_to_string(path).unwrap_or_default().trim() {
+        "light" => "light".into(),
+        _ => "dark".into(),
+    }
+}
+
+fn apply_theme(theme: &str, provider: &CssProvider) {
+    let cfg = config_home();
+    let slick_dir = cfg.join("slickos");
+    let _ = fs::create_dir_all(&slick_dir);
+    let _ = fs::write(slick_dir.join("theme"), format!("{theme}\n"));
+
+    let foot_dir = cfg.join("foot");
+    let _ = fs::create_dir_all(&foot_dir);
+    let foot_cfg = if theme == "dark" {
+        FOOT_DARK_INI
+    } else {
+        FOOT_LIGHT_INI
+    };
+    let _ = fs::write(foot_dir.join("theme.ini"), foot_cfg);
+    let sig = if theme == "dark" { "-USR1" } else { "-USR2" };
+    let _ = Command::new("pkill").args([sig, "-x", "foot"]).spawn();
+
+    if let Some(settings) = Settings::default() {
+        settings.set_gtk_application_prefer_dark_theme(theme == "dark");
+    }
+    provider.load_from_string(if theme == "dark" { CSS_DARK } else { CSS_LIGHT });
+}
+
+fn read_wallpaper() -> String {
+    fs::read_to_string(config_home().join("slickos/wallpaper"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && std::path::Path::new(s).exists())
+        .unwrap_or_else(|| "/usr/share/slickos/wallpaper.png".to_string())
+}
+
+fn apply_wallpaper(path: &str) {
+    let slick_dir = config_home().join("slickos");
+    let _ = fs::create_dir_all(&slick_dir);
+    let _ = fs::write(slick_dir.join("wallpaper"), format!("{path}\n"));
+    let escaped = path.replace('\'', "'\\''");
+    let cmd = format!(
+        "pkill -x swaybg 2>/dev/null || true; nohup swaybg -i '{escaped}' -m fill >/dev/null 2>&1 &"
+    );
+    let _ = Command::new("/bin/sh").args(["-c", &cmd]).spawn();
+}
+
+fn get_volume_pct() -> (f64, bool) {
+    let Ok(out) = Command::new("wpctl")
+        .args(["get-volume", "@DEFAULT_AUDIO_SINK@"])
+        .output()
+    else {
+        return (50.0, false);
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let muted = text.contains("[MUTED]");
+    let pct = text
+        .split_whitespace()
+        .nth(1)
+        .and_then(|v| v.parse::<f64>().ok())
+        .map(|v| (v * 100.0).clamp(0.0, 100.0))
+        .unwrap_or(50.0);
+    (pct, muted)
+}
+
+fn read_mem_total() -> String {
+    let raw = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kb: f64 = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0.0);
+            return format!("{:.1} GiB", kb / (1024.0 * 1024.0));
+        }
+    }
+    "Unknown".into()
+}
+
+fn read_hw_model() -> String {
+    let vendor = fs::read_to_string("/sys/devices/virtual/dmi/id/sys_vendor")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let prod = fs::read_to_string("/sys/devices/virtual/dmi/id/product_name")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let combined = format!("{vendor} {prod}").trim().to_string();
+    if combined.is_empty() {
+        "x86_64 PC".into()
+    } else {
+        combined
+    }
+}
+
+fn read_uname(flag: &str) -> String {
+    Command::new("uname")
+        .arg(flag)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|_| "Unknown".into())
+}
+
+fn image_from_png(bytes: &'static [u8], size: i32) -> Image {
+    let img = Image::new();
+    img.set_pixel_size(size);
+    if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from_static(bytes)) {
+        img.set_paintable(Some(&tex));
+    }
+    img
+}
+
+fn make_nav_button(icon: &'static [u8], title: &str) -> Button {
+    let btn = Button::new();
+    btn.add_css_class("nav-btn");
+    let row = GtkBox::new(Orientation::Horizontal, 10);
+    let ic = image_from_png(icon, 16);
+    let lbl = Label::new(Some(title));
+    lbl.set_halign(Align::Start);
+    row.append(&ic);
+    row.append(&lbl);
+    btn.set_child(Some(&row));
+    btn
+}
+
+fn make_field_card(label: &str, value: &str) -> GtkBox {
+    let card = GtkBox::new(Orientation::Vertical, 2);
+    card.add_css_class("field-card");
+    let k = Label::new(Some(label));
+    k.add_css_class("field-label");
+    k.set_halign(Align::Start);
+    let v = Label::new(Some(value));
+    v.add_css_class("field-value");
+    v.set_halign(Align::Start);
+    v.set_selectable(true);
+    card.append(&k);
+    card.append(&v);
+    card
+}
+
+fn make_theme_card(title: &str, is_dark: bool) -> Button {
+    let btn = Button::new();
+    btn.add_css_class("theme-card");
+    btn.set_hexpand(false);
+    btn.set_size_request(156, -1);
+
+    let vbox = GtkBox::new(Orientation::Vertical, 8);
+    let screen = GtkBox::new(Orientation::Vertical, 0);
+    screen.add_css_class(if is_dark {
+        "mini-screen-dark"
+    } else {
+        "mini-screen-light"
+    });
+    screen.set_valign(Align::Center);
+
+    let mini_win = GtkBox::new(Orientation::Vertical, 6);
+    mini_win.add_css_class(if is_dark {
+        "mini-win-dark"
+    } else {
+        "mini-win-light"
+    });
+
+    let dots = GtkBox::new(Orientation::Horizontal, 4);
+    for cls in ["mini-dot-r", "mini-dot-y", "mini-dot-g"] {
+        let d = GtkBox::new(Orientation::Horizontal, 0);
+        d.add_css_class(cls);
+        dots.append(&d);
+    }
+    mini_win.append(&dots);
+
+    let line1 = GtkBox::new(Orientation::Horizontal, 0);
+    line1.add_css_class(if is_dark {
+        "mini-line-dark"
+    } else {
+        "mini-line-light"
+    });
+    line1.set_margin_top(4);
+    let line2 = GtkBox::new(Orientation::Horizontal, 0);
+    line2.add_css_class(if is_dark {
+        "mini-line-dark"
+    } else {
+        "mini-line-light"
+    });
+    line2.set_margin_end(28);
+    mini_win.append(&line1);
+    mini_win.append(&line2);
+
+    screen.append(&mini_win);
+
+    let lbl = Label::new(Some(title));
+    lbl.add_css_class("theme-name");
+    lbl.set_halign(Align::Center);
+
+    vbox.append(&screen);
+    vbox.append(&lbl);
+    btn.set_child(Some(&vbox));
+    btn
+}
+
+fn wrap_scroll(page: &GtkBox) -> ScrolledWindow {
+    let scroll = ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    scroll.set_hexpand(true);
+    scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    scroll.set_child(Some(page));
+    scroll
+}
+
+fn build_ui(app: &Application) {
+    let provider = Rc::new(CssProvider::new());
+    if let Some(display) = gdk::Display::default() {
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            provider.as_ref(),
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+    let active_theme = current_theme();
+    apply_theme(&active_theme, &provider);
+
+    let (mon_w, mon_h) = gtk4::gdk::Display::default()
+        .and_then(|d| d.monitors().item(0))
+        .and_then(|o| o.downcast::<gtk4::gdk::Monitor>().ok())
+        .map(|m| {
+            let g = m.geometry();
+            (g.width().max(800), g.height().max(600))
+        })
+        .unwrap_or((1280, 720));
+
+    let win = ApplicationWindow::builder()
+        .application(app)
+        .title("Settings")
+        .default_width((mon_w * 58 / 100).clamp(600, 1020))
+        .default_height((mon_h * 64 / 100).clamp(440, 740))
+        .resizable(true)
+        .build();
+    win.set_size_request(600, 400);
+    win.add_css_class("settings-win");
+
+    let shell = GtkBox::new(Orientation::Horizontal, 0);
+
+    // Left sidebar
+    let sidebar = GtkBox::new(Orientation::Vertical, 4);
+    sidebar.add_css_class("sidebar");
+
+    let side_hdr = CenterBox::new();
+    side_hdr.add_css_class("side-hdr");
+    let search_toggle = Button::new();
+    search_toggle.set_child(Some(&image_from_png(ICON_SEARCH, 15)));
+    search_toggle.add_css_class("hdr-icon-btn");
+    let side_title = Label::new(Some("Settings"));
+    side_title.add_css_class("side-hdr-title");
+    let menu_btn = Button::new();
+    menu_btn.set_child(Some(&image_from_png(ICON_MENU, 15)));
+    menu_btn.add_css_class("hdr-icon-btn");
+    side_hdr.set_start_widget(Some(&search_toggle));
+    side_hdr.set_center_widget(Some(&side_title));
+    side_hdr.set_end_widget(Some(&menu_btn));
+    sidebar.append(&side_hdr);
+
+    let search_entry = Entry::new();
+    search_entry.set_placeholder_text(Some("Search settings..."));
+    search_entry.add_css_class("search-entry");
+    search_entry.set_visible(false);
+    sidebar.append(&search_entry);
+
+    {
+        let se = search_entry.clone();
+        search_toggle.connect_clicked(move |_| {
+            let vis = !gtk4::prelude::WidgetExt::is_visible(&se);
+            se.set_visible(vis);
+            if vis {
+                se.grab_focus();
+            } else {
+                se.set_text("");
+            }
+        });
+    }
+
+    let nav_network = make_nav_button(ICON_NET, "Network");
+    let nav_bluetooth = make_nav_button(ICON_BLUETOOTH, "Bluetooth");
+    let nav_sound = make_nav_button(ICON_SOUND, "Sound");
+    let nav_power = make_nav_button(ICON_POWER, "Power");
+    let nav_appearance = make_nav_button(ICON_APPEARANCE, "Appearance");
+    let nav_about = make_nav_button(ICON_ABOUT, "About PC");
+    nav_appearance.add_css_class("active");
+
+    for b in [
+        &nav_network,
+        &nav_bluetooth,
+        &nav_sound,
+        &nav_power,
+        &nav_appearance,
+        &nav_about,
+    ] {
+        sidebar.append(b);
+    }
+
+    // Right pane
+    let right_pane = GtkBox::new(Orientation::Vertical, 0);
+    right_pane.add_css_class("right-pane");
+    right_pane.set_hexpand(true);
+    right_pane.set_vexpand(true);
+
+    let right_hdr = CenterBox::new();
+    right_hdr.add_css_class("right-hdr");
+    let back_hdr_btn = Button::new();
+    back_hdr_btn.set_child(Some(&image_from_png(ICON_BACK, 16)));
+    back_hdr_btn.add_css_class("hdr-icon-btn");
+    let right_hdr_title = Label::new(Some("Appearance"));
+    right_hdr_title.add_css_class("right-hdr-title");
+    right_hdr.set_start_widget(Some(&back_hdr_btn));
+    right_hdr.set_center_widget(Some(&right_hdr_title));
+    right_pane.append(&right_hdr);
+
+    let stack = Stack::new();
+    stack.set_transition_type(StackTransitionType::Crossfade);
+    stack.set_transition_duration(150);
+    stack.set_vexpand(true);
+    stack.set_hexpand(true);
+
+    // Network page (Ethernet and Wi-Fi via iwd)
+    let net_page = GtkBox::new(Orientation::Vertical, 12);
+    net_page.add_css_class("content-pane");
+
+    let wifi_card = GtkBox::new(Orientation::Vertical, 10);
+    wifi_card.add_css_class("field-card");
+
+    let wifi_top = GtkBox::new(Orientation::Horizontal, 10);
+    wifi_top.set_valign(Align::Center);
+    let wifi_txt = GtkBox::new(Orientation::Vertical, 2);
+    wifi_txt.set_hexpand(true);
+    let wk = Label::new(Some("Wi-Fi"));
+    wk.add_css_class("section-title");
+    wk.set_halign(Align::Start);
+    let wstatus = Label::new(Some("Scan for nearby wireless networks"));
+    wstatus.add_css_class("section-sub");
+    wstatus.set_halign(Align::Start);
+    wifi_txt.append(&wk);
+    wifi_txt.append(&wstatus);
+    wifi_top.append(&wifi_txt);
+
+    let wifi_scan_btn = Button::with_label("Scan");
+    wifi_scan_btn.add_css_class("pill-btn");
+    wifi_top.append(&wifi_scan_btn);
+    wifi_card.append(&wifi_top);
+
+    let wifi_list = GtkBox::new(Orientation::Vertical, 6);
+    wifi_card.append(&wifi_list);
+
+    let wifi_pw_row = GtkBox::new(Orientation::Horizontal, 8);
+    wifi_pw_row.set_visible(false);
+    let wifi_pw_entry = Entry::new();
+    wifi_pw_entry.set_placeholder_text(Some("Enter Wi-Fi passphrase..."));
+    wifi_pw_entry.set_visibility(false);
+    wifi_pw_entry.set_hexpand(true);
+    wifi_pw_entry.add_css_class("search-entry");
+    let wifi_pw_go = Button::with_label("Connect");
+    wifi_pw_go.add_css_class("pill-btn");
+    wifi_pw_row.append(&wifi_pw_entry);
+    wifi_pw_row.append(&wifi_pw_go);
+    wifi_card.append(&wifi_pw_row);
+    net_page.append(&wifi_card);
+
+    let selected_ssid: Rc<std::cell::RefCell<String>> = Rc::new(std::cell::RefCell::new(String::new()));
+
+    let refresh_wifi = {
+        let wl = wifi_list.clone();
+        let ws = wstatus.clone();
+        let pwr = wifi_pw_row.clone();
+        let pwe = wifi_pw_entry.clone();
+        let sel_ssid = Rc::clone(&selected_ssid);
+        move || {
+            while let Some(c) = wl.first_child() {
+                wl.remove(&c);
+            }
+            let dev = fs::read_dir("/sys/class/net")
+                .ok()
+                .and_then(|rd| {
+                    rd.flatten()
+                        .find(|e| e.path().join("wireless").exists())
+                        .map(|e| e.file_name().to_string_lossy().into_owned())
+                });
+            let Some(iface) = dev else {
+                ws.set_text("No Wi-Fi adapter detected");
+                return;
+            };
+            ws.set_text(&format!("Adapter: {iface}"));
+            let _ = Command::new("iwctl").args(["station", &iface, "scan"]).status();
+            let Ok(out) = Command::new("iwctl")
+                .args(["station", &iface, "get-networks"])
+                .output()
+            else {
+                ws.set_text("iwd not running");
+                return;
+            };
+            let raw = String::from_utf8_lossy(&out.stdout);
+            for line in raw.lines().skip(4) {
+                let clean: String = line
+                    .replace("\x1b[0m", "")
+                    .replace("\x1b[1;90m", "")
+                    .replace("\x1b[1;32m", "");
+                let trimmed = clean.trim();
+                if trimmed.is_empty() || trimmed.starts_with('-') {
+                    continue;
+                }
+                let connected = trimmed.starts_with('>');
+                let body = trimmed.trim_start_matches('>').trim();
+                let parts: Vec<&str> = body.split_whitespace().collect();
+                if parts.len() < 2 {
+                    continue;
+                }
+                let ssid = parts[..parts.len() - 2].join(" ");
+                let ssid = if ssid.is_empty() {
+                    parts[0].to_string()
+                } else {
+                    ssid
+                };
+                let sec = parts
+                    .get(parts.len().saturating_sub(2))
+                    .copied()
+                    .unwrap_or("")
+                    .to_string();
+
+                let row = GtkBox::new(Orientation::Horizontal, 8);
+                let lbl = Label::new(Some(&format!(
+                    "{}  ({})",
+                    ssid,
+                    if connected { "Connected" } else { &sec }
+                )));
+                lbl.add_css_class("field-value");
+                lbl.set_hexpand(true);
+                lbl.set_halign(Align::Start);
+                row.append(&lbl);
+
+                let btn = Button::with_label(if connected { "Disconnect" } else { "Connect" });
+                btn.add_css_class("pill-btn");
+                let iface_c = iface.clone();
+                let ssid_c = ssid.clone();
+                let pwr_c = pwr.clone();
+                let pwe_c = pwe.clone();
+                let sel_c = Rc::clone(&sel_ssid);
+                let ws_c = ws.clone();
+                btn.connect_clicked(move |_| {
+                    if connected {
+                        let _ = Command::new("iwctl")
+                            .args(["station", &iface_c, "disconnect"])
+                            .spawn();
+                        ws_c.set_text(&format!("Disconnected from {ssid_c}"));
+                    } else if sec == "open" {
+                        let _ = Command::new("iwctl")
+                            .args(["station", &iface_c, "connect", &ssid_c])
+                            .spawn();
+                        ws_c.set_text(&format!("Connecting to {ssid_c}..."));
+                    } else {
+                        *sel_c.borrow_mut() = format!("{iface_c}\n{ssid_c}");
+                        pwe_c.set_text("");
+                        pwr_c.set_visible(true);
+                        pwe_c.grab_focus();
+                    }
+                });
+                row.append(&btn);
+                wl.append(&row);
+            }
+        }
+    };
+
+    {
+        let rw = refresh_wifi.clone();
+        wifi_scan_btn.connect_clicked(move |_| rw());
+    }
+    {
+        let sel_c = Rc::clone(&selected_ssid);
+        let pwe_c = wifi_pw_entry.clone();
+        let pwr_c = wifi_pw_row.clone();
+        let ws_c = wstatus.clone();
+        wifi_pw_go.connect_clicked(move |_| {
+            let info = sel_c.borrow().clone();
+            let mut it = info.lines();
+            if let (Some(iface), Some(ssid)) = (it.next(), it.next()) {
+                let pw = pwe_c.text().to_string();
+                let _ = Command::new("iwctl")
+                    .args(["--passphrase", &pw, "station", iface, "connect", ssid])
+                    .spawn();
+                ws_c.set_text(&format!("Connecting to {ssid}..."));
+                pwr_c.set_visible(false);
+            }
+        });
+    }
+
+    if let Ok(entries) = fs::read_dir("/sys/class/net") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name == "lo" {
+                continue;
+            }
+            let state = fs::read_to_string(entry.path().join("operstate"))
+                .unwrap_or_else(|_| "unknown".into())
+                .trim()
+                .to_string();
+            let mac = fs::read_to_string(entry.path().join("address"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            net_page.append(&make_field_card(
+                &format!("Interface ({name})"),
+                &format!("{state} • {mac}"),
+            ));
+        }
+    }
+    stack.add_named(&wrap_scroll(&net_page), Some("network"));
+
+    // Bluetooth page (bluez / bluetoothctl)
+    let bt_page = GtkBox::new(Orientation::Vertical, 12);
+    bt_page.add_css_class("content-pane");
+
+    let bt_card = GtkBox::new(Orientation::Vertical, 10);
+    bt_card.add_css_class("field-card");
+
+    let bt_top = GtkBox::new(Orientation::Horizontal, 10);
+    bt_top.set_valign(Align::Center);
+    let bt_txt = GtkBox::new(Orientation::Vertical, 2);
+    bt_txt.set_hexpand(true);
+    let bk = Label::new(Some("Bluetooth"));
+    bk.add_css_class("section-title");
+    bk.set_halign(Align::Start);
+    let bt_status = Label::new(Some("Manage Bluetooth adapters and audio/input devices"));
+    bt_status.add_css_class("section-sub");
+    bt_status.set_halign(Align::Start);
+    bt_txt.append(&bk);
+    bt_txt.append(&bt_status);
+    bt_top.append(&bt_txt);
+
+    let bt_pwr_btn = Button::with_label("Power On");
+    bt_pwr_btn.add_css_class("pill-btn");
+    let bt_scan_btn = Button::with_label("Scan");
+    bt_scan_btn.add_css_class("pill-btn");
+    bt_top.append(&bt_pwr_btn);
+    bt_top.append(&bt_scan_btn);
+    bt_card.append(&bt_top);
+
+    let bt_list = GtkBox::new(Orientation::Vertical, 6);
+    bt_card.append(&bt_list);
+    bt_page.append(&bt_card);
+
+    {
+        let bs = bt_status.clone();
+        bt_pwr_btn.connect_clicked(move |_| {
+            let _ = Command::new("bluetoothctl").args(["power", "on"]).spawn();
+            bs.set_text("Bluetooth powered on");
+        });
+    }
+    {
+        let bl = bt_list.clone();
+        let bs = bt_status.clone();
+        bt_scan_btn.connect_clicked(move |_| {
+            while let Some(c) = bl.first_child() {
+                bl.remove(&c);
+            }
+            let _ = Command::new("bluetoothctl")
+                .args(["--timeout", "4", "scan", "on"])
+                .status();
+            let Ok(out) = Command::new("bluetoothctl").arg("devices").output() else {
+                bs.set_text("bluez not running");
+                return;
+            };
+            let raw = String::from_utf8_lossy(&out.stdout);
+            let mut count = 0;
+            for line in raw.lines() {
+                let parts: Vec<&str> = line.splitn(3, ' ').collect();
+                if parts.len() == 3 && parts[0] == "Device" {
+                    count += 1;
+                    let mac = parts[1].to_string();
+                    let name = parts[2].to_string();
+                    let row = GtkBox::new(Orientation::Horizontal, 8);
+                    let lbl = Label::new(Some(&format!("{name} ({mac})")));
+                    lbl.add_css_class("field-value");
+                    lbl.set_hexpand(true);
+                    lbl.set_halign(Align::Start);
+                    let conn_btn = Button::with_label("Connect");
+                    conn_btn.add_css_class("pill-btn");
+                    let mac_c = mac.clone();
+                    let bs_c = bs.clone();
+                    conn_btn.connect_clicked(move |_| {
+                        let _ = Command::new("bluetoothctl").args(["pair", &mac_c]).status();
+                        let _ = Command::new("bluetoothctl").args(["trust", &mac_c]).status();
+                        let _ = Command::new("bluetoothctl").args(["connect", &mac_c]).spawn();
+                        bs_c.set_text(&format!("Connecting to {mac_c}..."));
+                    });
+                    row.append(&lbl);
+                    row.append(&conn_btn);
+                    bl.append(&row);
+                }
+            }
+            bs.set_text(&format!("Found {count} device(s)"));
+        });
+    }
+    stack.add_named(&wrap_scroll(&bt_page), Some("bluetooth"));
+
+    // Sound page
+    let sound_page = GtkBox::new(Orientation::Vertical, 12);
+    sound_page.add_css_class("content-pane");
+    let (init_vol, init_muted) = get_volume_pct();
+
+    let vol_card = GtkBox::new(Orientation::Vertical, 10);
+    vol_card.add_css_class("field-card");
+    let vol_hdr = GtkBox::new(Orientation::Horizontal, 8);
+    let vol_k = Label::new(Some("Output Volume"));
+    vol_k.add_css_class("field-label");
+    vol_k.set_halign(Align::Start);
+    vol_k.set_hexpand(true);
+    let vol_v = Label::new(Some(&format!("{init_vol:.0}%")));
+    vol_v.add_css_class("field-value");
+    vol_hdr.append(&vol_k);
+    vol_hdr.append(&vol_v);
+    vol_card.append(&vol_hdr);
+
+    let vol_scale = Scale::with_range(Orientation::Horizontal, 0.0, 100.0, 2.0);
+    vol_scale.add_css_class("slick-scale");
+    vol_scale.set_value(init_vol);
+    vol_scale.set_hexpand(true);
+    vol_card.append(&vol_scale);
+    sound_page.append(&vol_card);
+
+    let snd_actions = GtkBox::new(Orientation::Horizontal, 10);
+    let mute_btn = Button::with_label(if init_muted { "Unmute" } else { "Mute" });
+    mute_btn.add_css_class("pill-btn");
+    let test_btn = Button::with_label("Test Sound");
+    test_btn.add_css_class("pill-btn");
+    snd_actions.append(&mute_btn);
+    snd_actions.append(&test_btn);
+    sound_page.append(&snd_actions);
+
+    {
+        let v_c = vol_v.clone();
+        vol_scale.connect_value_changed(move |s| {
+            let val = s.value().round();
+            v_c.set_text(&format!("{val:.0}%"));
+            let _ = Command::new("wpctl")
+                .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{:.2}", val / 100.0)])
+                .spawn();
+        });
+    }
+    mute_btn.connect_clicked(|b| {
+        let _ = Command::new("wpctl")
+            .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+            .status();
+        let (_, muted) = get_volume_pct();
+        b.set_label(if muted { "Unmute" } else { "Mute" });
+    });
+    test_btn.connect_clicked(|_| {
+        let _ = Command::new("speaker-test")
+            .args(["-t", "sine", "-f", "440", "-c", "2", "-l", "1"])
+            .spawn();
+    });
+    stack.add_named(&wrap_scroll(&sound_page), Some("sound"));
+
+    // Power page
+    let power_page = GtkBox::new(Orientation::Vertical, 12);
+    power_page.add_css_class("content-pane");
+    let pwr_card = GtkBox::new(Orientation::Horizontal, 10);
+    pwr_card.add_css_class("field-card");
+    let p_txt = GtkBox::new(Orientation::Vertical, 2);
+    p_txt.set_hexpand(true);
+    let p_k = Label::new(Some("Session Power"));
+    p_k.add_css_class("field-label");
+    p_k.set_halign(Align::Start);
+    let p_v = Label::new(Some("Restart or shut down SlickOS"));
+    p_v.add_css_class("field-value");
+    p_v.set_halign(Align::Start);
+    p_txt.append(&p_k);
+    p_txt.append(&p_v);
+    let reboot_btn = Button::with_label("Restart");
+    reboot_btn.add_css_class("pill-btn");
+    let poweroff_btn = Button::with_label("Shut Down");
+    poweroff_btn.add_css_class("danger-pill-btn");
+    pwr_card.append(&p_txt);
+    pwr_card.append(&reboot_btn);
+    pwr_card.append(&poweroff_btn);
+    power_page.append(&pwr_card);
+
+    reboot_btn.connect_clicked(|_| {
+        let _ = Command::new("doas").arg("/sbin/reboot").spawn();
+    });
+    poweroff_btn.connect_clicked(|_| {
+        let _ = Command::new("doas").arg("/sbin/poweroff").spawn();
+    });
+    stack.add_named(&wrap_scroll(&power_page), Some("power"));
+
+    // Appearance page
+    let app_page = GtkBox::new(Orientation::Vertical, 16);
+    app_page.add_css_class("content-pane");
+
+    // Style (Light / Dark) card
+    let style_card = GtkBox::new(Orientation::Vertical, 12);
+    style_card.add_css_class("field-card");
+
+    let style_hdr = GtkBox::new(Orientation::Vertical, 2);
+    let style_k = Label::new(Some("Style"));
+    style_k.add_css_class("section-title");
+    style_k.set_halign(Align::Start);
+    let style_v = Label::new(Some("Choose Light or Dark appearance for apps and shell"));
+    style_v.add_css_class("section-sub");
+    style_v.set_halign(Align::Start);
+    style_hdr.append(&style_k);
+    style_hdr.append(&style_v);
+    style_card.append(&style_hdr);
+
+    let theme_row = GtkBox::new(Orientation::Horizontal, 14);
+    theme_row.set_halign(Align::Start);
+    let light_btn = make_theme_card("Light", false);
+    let dark_btn = make_theme_card("Dark", true);
+    if active_theme == "dark" {
+        dark_btn.add_css_class("selected");
+    } else {
+        light_btn.add_css_class("selected");
+    }
+    theme_row.append(&light_btn);
+    theme_row.append(&dark_btn);
+    style_card.append(&theme_row);
+    app_page.append(&style_card);
+
+    {
+        let prov = Rc::clone(&provider);
+        let l = light_btn.clone();
+        let d = dark_btn.clone();
+        light_btn.connect_clicked(move |_| {
+            apply_theme("light", &prov);
+            l.add_css_class("selected");
+            d.remove_css_class("selected");
+        });
+    }
+    {
+        let prov = Rc::clone(&provider);
+        let l = light_btn.clone();
+        let d = dark_btn.clone();
+        dark_btn.connect_clicked(move |_| {
+            apply_theme("dark", &prov);
+            d.add_css_class("selected");
+            l.remove_css_class("selected");
+        });
+    }
+
+    let active_wp = read_wallpaper();
+    let presets = [
+        (
+            "Default",
+            "/usr/share/slickos/wallpaper.png",
+            "/usr/share/slickos/wallpapers/thumbs/default.png",
+        ),
+        (
+            "Aurora",
+            "/usr/share/slickos/wallpapers/aurora.png",
+            "/usr/share/slickos/wallpapers/thumbs/aurora.png",
+        ),
+        (
+            "Sunset",
+            "/usr/share/slickos/wallpapers/sunset.png",
+            "/usr/share/slickos/wallpapers/thumbs/sunset.png",
+        ),
+        (
+            "Graphite",
+            "/usr/share/slickos/wallpapers/graphite.png",
+            "/usr/share/slickos/wallpapers/thumbs/graphite.png",
+        ),
+        (
+            "Alpine",
+            "/usr/share/slickos/wallpapers/alpine.png",
+            "/usr/share/slickos/wallpapers/thumbs/alpine.png",
+        ),
+    ];
+
+    let wp_name_for = |path: &str| -> String {
+        for (label, p, _) in presets {
+            if p == path {
+                return label.to_string();
+            }
+        }
+        std::path::Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Custom")
+            .to_string()
+    };
+
+    // Wallpaper card with 16:9 thumbnail grid
+    let wp_card = GtkBox::new(Orientation::Vertical, 14);
+    wp_card.add_css_class("field-card");
+
+    let wp_top = GtkBox::new(Orientation::Horizontal, 12);
+    wp_top.set_valign(Align::Center);
+    let wp_top_txt = GtkBox::new(Orientation::Vertical, 2);
+    wp_top_txt.set_hexpand(true);
+    let h_k = Label::new(Some("Wallpaper"));
+    h_k.add_css_class("section-title");
+    h_k.set_halign(Align::Start);
+    let h_sub = Label::new(Some(&format!("Current: {}", wp_name_for(&active_wp))));
+    h_sub.add_css_class("section-sub");
+    h_sub.set_halign(Align::Start);
+    h_sub.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+    wp_top_txt.append(&h_k);
+    wp_top_txt.append(&h_sub);
+    wp_top.append(&wp_top_txt);
+
+    let choose_btn = Button::with_label("Browse in Files...");
+    choose_btn.add_css_class("pill-btn");
+    choose_btn.set_valign(Align::Center);
+    wp_top.append(&choose_btn);
+    wp_card.append(&wp_top);
+
+    let wp_flow = FlowBox::new();
+    wp_flow.set_halign(Align::Start);
+    wp_flow.set_valign(Align::Start);
+    wp_flow.set_hexpand(false);
+    wp_flow.set_vexpand(false);
+    wp_flow.set_selection_mode(SelectionMode::None);
+    wp_flow.set_homogeneous(false);
+    wp_flow.set_min_children_per_line(3);
+    wp_flow.set_max_children_per_line(5);
+    wp_flow.set_row_spacing(10);
+    wp_flow.set_column_spacing(10);
+
+    let mut wp_buttons: Vec<(String, String, Button)> = Vec::new();
+    for (label, path, thumb) in presets {
+        let btn = Button::new();
+        btn.add_css_class("wp-tile");
+        btn.set_hexpand(false);
+        btn.set_vexpand(false);
+        btn.set_halign(Align::Start);
+        btn.set_valign(Align::Start);
+        if active_wp == path {
+            btn.add_css_class("selected");
+        }
+        let col = GtkBox::new(Orientation::Vertical, 5);
+        col.set_vexpand(false);
+        col.set_valign(Align::Start);
+        let frame = GtkBox::new(Orientation::Vertical, 0);
+        frame.add_css_class("wp-preview-frame");
+        frame.set_size_request(152, 86);
+        frame.set_hexpand(false);
+        frame.set_vexpand(false);
+        frame.set_overflow(gtk4::Overflow::Hidden);
+        let preview_path = if std::path::Path::new(thumb).exists() {
+            thumb
+        } else {
+            path
+        };
+        if let Ok(tex) = gdk::Texture::from_filename(preview_path) {
+            let pic = Picture::for_paintable(&tex);
+            pic.set_content_fit(ContentFit::Cover);
+            pic.set_can_shrink(true);
+            pic.set_size_request(152, 86);
+            pic.set_hexpand(false);
+            pic.set_vexpand(false);
+            frame.append(&pic);
+        }
+        let lbl = Label::new(Some(label));
+        lbl.add_css_class("field-value");
+        col.append(&frame);
+        col.append(&lbl);
+        btn.set_child(Some(&col));
+        wp_flow.insert(&btn, -1);
+        wp_buttons.push((label.to_string(), path.to_string(), btn));
+    }
+    wp_card.append(&wp_flow);
+    app_page.append(&wp_card);
+
+    let all_wp_btns = Rc::new(wp_buttons);
+    for (label, path, btn) in all_wp_btns.iter() {
+        let l = label.clone();
+        let p = path.clone();
+        let all_c = Rc::clone(&all_wp_btns);
+        let b_c = btn.clone();
+        let sub_c = h_sub.clone();
+        btn.connect_clicked(move |_| {
+            apply_wallpaper(&p);
+            sub_c.set_text(&format!("Current: {l}"));
+            for (_, _, other) in all_c.iter() {
+                other.remove_css_class("selected");
+            }
+            b_c.add_css_class("selected");
+        });
+    }
+
+    {
+        let all_c = Rc::clone(&all_wp_btns);
+        let sub_c = h_sub.clone();
+        let choose_c = choose_btn.clone();
+        choose_btn.connect_clicked(move |_| {
+            choose_c.set_sensitive(false);
+            let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+            std::thread::spawn(move || {
+                let picked = Command::new("slick-files")
+                    .arg("--pick-image")
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let _ = tx.send(picked);
+            });
+            let all_inner = Rc::clone(&all_c);
+            let sub_i = sub_c.clone();
+            let ch_i = choose_c.clone();
+            glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
+                match rx.try_recv() {
+                    Ok(Some(p_str)) => {
+                        ch_i.set_sensitive(true);
+                        apply_wallpaper(&p_str);
+                        let fname = std::path::Path::new(&p_str)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("Custom")
+                            .to_string();
+                        sub_i.set_text(&format!("Current: {fname}"));
+                        for (_, _, other) in all_inner.iter() {
+                            other.remove_css_class("selected");
+                        }
+                        glib::ControlFlow::Break
+                    }
+                    Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        ch_i.set_sensitive(true);
+                        glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                }
+            });
+        });
+    }
+
+    stack.add_named(&wrap_scroll(&app_page), Some("appearance"));
+
+    // About PC page
+    let about_page = GtkBox::new(Orientation::Vertical, 10);
+    about_page.add_css_class("content-pane");
+
+    let brand_row = GtkBox::new(Orientation::Horizontal, 12);
+    brand_row.set_halign(Align::Center);
+    brand_row.set_margin_top(6);
+    brand_row.set_margin_bottom(12);
+    if let Ok(tex) = gdk::Texture::from_bytes(&glib::Bytes::from_static(LOGO_PNG)) {
+        let pic = Picture::for_paintable(&tex);
+        pic.set_size_request(52, 52);
+        pic.set_can_shrink(true);
+        brand_row.append(&pic);
+    }
+    let brand_lbl = Label::new(Some("SlickOS"));
+    brand_lbl.add_css_class("about-brand-title");
+    brand_row.append(&brand_lbl);
+    about_page.append(&brand_row);
+
+    let hostname = fs::read_to_string("/etc/hostname")
+        .unwrap_or_else(|_| "slickos".into())
+        .trim()
+        .to_string();
+    let dev_card = GtkBox::new(Orientation::Vertical, 2);
+    dev_card.add_css_class("field-card-focus");
+    let dev_k = Label::new(Some("Device Name"));
+    dev_k.add_css_class("field-label");
+    dev_k.set_halign(Align::Start);
+    let dev_entry = Entry::new();
+    dev_entry.set_text(&hostname);
+    dev_entry.add_css_class("field-entry");
+    dev_card.append(&dev_k);
+    dev_card.append(&dev_entry);
+    about_page.append(&dev_card);
+
+    about_page.append(&make_field_card("Operating System", "SlickOS 1.0"));
+    about_page.append(&make_field_card("Hardware Model", &read_hw_model()));
+    about_page.append(&make_field_card("Kernel", &format!("Linux {}", read_uname("-r"))));
+    about_page.append(&make_field_card("Memory", &read_mem_total()));
+    stack.add_named(&wrap_scroll(&about_page), Some("about"));
+
+    // Navigation + Search filtering
+    let navs = [
+        (nav_network.clone(), "network", "Network"),
+        (nav_bluetooth.clone(), "bluetooth", "Bluetooth"),
+        (nav_sound.clone(), "sound", "Sound"),
+        (nav_power.clone(), "power", "Power"),
+        (nav_appearance.clone(), "appearance", "Appearance"),
+        (nav_about.clone(), "about", "About PC"),
+    ];
+    stack.set_visible_child_name("appearance");
+
+    let all_btns: Vec<Button> = navs.iter().map(|(b, _, _)| b.clone()).collect();
+    for (btn, page_id, page_title) in &navs {
+        let btns_c = all_btns.clone();
+        let stack_c = stack.clone();
+        let hdr_c = right_hdr_title.clone();
+        let btn_c = btn.clone();
+        let pid = *page_id;
+        let ptitle = *page_title;
+        btn.connect_clicked(move |_| {
+            for b in &btns_c {
+                b.remove_css_class("active");
+            }
+            btn_c.add_css_class("active");
+            hdr_c.set_text(ptitle);
+            stack_c.set_visible_child_name(pid);
+        });
+    }
+
+    {
+        let btns_info: Vec<(Button, &'static str)> =
+            navs.iter().map(|(b, _, t)| (b.clone(), *t)).collect();
+        search_entry.connect_changed(move |e| {
+            let q = e.text().to_lowercase();
+            for (b, title) in &btns_info {
+                b.set_visible(q.is_empty() || title.to_lowercase().contains(&q));
+            }
+        });
+    }
+
+    {
+        let btns_c = all_btns.clone();
+        let stack_c = stack.clone();
+        let hdr_c = right_hdr_title.clone();
+        let first_btn = nav_appearance.clone();
+        back_hdr_btn.connect_clicked(move |_| {
+            for b in &btns_c {
+                b.remove_css_class("active");
+            }
+            first_btn.add_css_class("active");
+            hdr_c.set_text("Appearance");
+            stack_c.set_visible_child_name("appearance");
+        });
+    }
+
+    right_pane.append(&stack);
+    shell.append(&sidebar);
+    shell.append(&right_pane);
+    win.set_child(Some(&shell));
+    win.present();
+}
+
+fn main() {
+    let app = Application::builder()
+        .application_id("org.slickos.Settings")
+        .build();
+    app.connect_activate(build_ui);
+    app.run();
+}

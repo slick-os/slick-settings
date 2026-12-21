@@ -1,0 +1,291 @@
+window.settings-win {
+    background-color: rgba(15, 19, 28, 0.78);
+    color: #f8fafc;
+    font-family: "DejaVu Sans", sans-serif;
+}
+
+.sidebar {
+    background-color: rgba(22, 28, 40, 0.65);
+    border-right: 1px solid rgba(255, 255, 255, 0.12);
+    padding: 14px 10px;
+    min-width: 195px;
+}
+
+.side-hdr {
+    padding: 2px 4px 10px 4px;
+}
+
+.side-hdr-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+
+.hdr-icon-btn {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+    border-radius: 8px;
+    padding: 4px 7px;
+    color: #cbd5e1;
+    font-size: 14px;
+}
+
+.hdr-icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.07);
+}
+
+.search-entry {
+    background-color: rgba(255, 255, 255, 0.06);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    padding: 5px 10px;
+    font-size: 12px;
+    margin-bottom: 8px;
+}
+
+.nav-btn {
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+    border-radius: 9px;
+    padding: 8px 10px;
+    color: #94a3b8;
+    font-size: 13px;
+    font-weight: 500;
+    transition: background-color 110ms ease, color 110ms ease;
+}
+
+.nav-btn:hover {
+    background-color: rgba(255, 255, 255, 0.05);
+    color: #f8fafc;
+}
+
+.nav-btn.active {
+    background-color: rgba(255, 255, 255, 0.10);
+    color: #ffffff;
+    font-weight: 600;
+}
+
+.nav-icon {
+    font-size: 14px;
+    min-width: 20px;
+}
+
+.right-pane {
+    background-color: #111318;
+}
+
+.right-hdr {
+    padding: 12px 20px 6px 20px;
+}
+
+.right-hdr-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+
+.content-pane {
+    padding: 14px 28px 24px 28px;
+}
+
+.about-brand-title {
+    font-size: 28px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+
+.field-card {
+    background-color: rgba(255, 255, 255, 0.07);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+    padding: 10px 14px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.field-card-focus {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1.5px solid #38bdf8;
+    border-radius: 12px;
+    padding: 10px 14px;
+}
+
+.field-label {
+    font-size: 11px;
+    color: #94a3b8;
+}
+
+.field-value {
+    font-size: 13px;
+    font-weight: 500;
+    color: #f8fafc;
+}
+
+.field-entry {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+    font-size: 13px;
+    color: #38bdf8;
+    min-height: 20px;
+}
+
+.theme-card {
+    background-color: rgba(255, 255, 255, 0.07);
+    background-image: none;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    border: 2px solid rgba(255, 255, 255, 0.14);
+    border-radius: 12px;
+    padding: 10px;
+    transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.nav-btn:focus-visible,
+.theme-card:focus-visible {
+    outline: 2px solid #38bdf8;
+    outline-offset: 2px;
+}
+
+.theme-card:hover {
+    border-color: rgba(56, 189, 248, 0.45);
+}
+
+.theme-card.selected {
+    border-color: #38bdf8;
+    background-color: rgba(56, 189, 248, 0.09);
+}
+
+.mini-screen-light {
+    background-color: #e5e7eb;
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    border-radius: 8px;
+    min-height: 80px;
+    padding: 10px;
+}
+
+.mini-win-light {
+    background-color: #ffffff;
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    border-radius: 8px;
+    padding: 6px 8px;
+}
+
+.mini-screen-dark {
+    background-color: #0b1120;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    min-height: 80px;
+    padding: 10px;
+}
+
+.mini-win-dark {
+    background-color: #1e293b;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    padding: 6px 8px;
+}
+
+.mini-dot-r { background-color: #ef4444; border-radius: 999px; min-width: 6px; min-height: 6px; }
+.mini-dot-y { background-color: #f59e0b; border-radius: 999px; min-width: 6px; min-height: 6px; }
+.mini-dot-g { background-color: #22c55e; border-radius: 999px; min-width: 6px; min-height: 6px; }
+.mini-line-light { background-color: rgba(15, 23, 42, 0.14); border-radius: 3px; min-height: 5px; }
+.mini-line-dark { background-color: rgba(248, 250, 252, 0.22); border-radius: 3px; min-height: 5px; }
+
+.theme-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: #f8fafc;
+}
+
+.slick-scale trough {
+    background-color: rgba(255, 255, 255, 0.16);
+    border-radius: 999px;
+    min-height: 4px;
+}
+
+.slick-scale highlight {
+    background-color: #e2e8f0;
+    border-radius: 999px;
+    min-height: 4px;
+}
+
+.slick-scale slider {
+    background-color: #0f172a;
+    border: 2px solid #e2e8f0;
+    border-radius: 999px;
+    min-width: 14px;
+    min-height: 14px;
+    box-shadow: none;
+}
+
+.pill-btn {
+    background-color: rgba(255, 255, 255, 0.08);
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 999px;
+    padding: 6px 16px;
+    color: #f8fafc;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.pill-btn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.danger-pill-btn {
+    background-color: rgba(239, 68, 68, 0.14);
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid rgba(248, 113, 113, 0.28);
+    border-radius: 999px;
+    padding: 6px 16px;
+    color: #fca5a5;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.danger-pill-btn:hover {
+    background-color: rgba(239, 68, 68, 0.22);
+}
+
+.wp-preview-frame {
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background-color: #0f172a;
+}
+
+.section-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+
+.section-sub {
+    font-size: 12px;
+    color: #94a3b8;
+}
+
+.wp-tile {
+    background-color: #171a21;
+    background-image: none;
+    box-shadow: none;
+    border: 2px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 6px;
+}
+
+.wp-tile:hover {
+    border-color: rgba(56, 189, 248, 0.45);
+}
+
+.wp-tile.selected {
+    border-color: #38bdf8;
+    background-color: rgba(56, 189, 248, 0.09);
+}
