@@ -1185,6 +1185,173 @@ fn build_keyboard_page() -> GtkBox {
     page
 }
 
+fn idle_conf_path() -> PathBuf {
+    config_home().join("slickos").join("idle.conf")
+}
+
+fn read_idle_conf() -> (u64, u64, u64) {
+    let mut dpms = 300;
+    let mut lock = 600;
+    let mut suspend = 0;
+    if let Ok(txt) = fs::read_to_string(idle_conf_path()) {
+        for line in txt.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                if let Ok(val) = v.trim().parse::<u64>() {
+                    match k.trim() {
+                        "dpms" => dpms = val,
+                        "lock" => lock = val,
+                        "suspend" => suspend = val,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    (dpms, lock, suspend)
+}
+
+fn write_idle_conf(dpms: u64, lock: u64, suspend: u64) {
+    let path = idle_conf_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let body = format!("dpms = {dpms}\nlock = {lock}\nsuspend = {suspend}\n");
+    let tmp = path.with_extension("conf.tmp");
+    if fs::write(&tmp, &body).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    } else {
+        let _ = fs::write(&path, &body);
+    }
+    let _ = Command::new("sh")
+        .args([
+            "-c",
+            "pkill -x slick-idle >/dev/null 2>&1; sleep 0.1; nohup slick-idle >/dev/null 2>&1 &",
+        ])
+        .spawn();
+}
+
+fn format_idle_secs(secs: u64) -> String {
+    if secs == 0 {
+        "Never".to_string()
+    } else if secs % 3600 == 0 {
+        let h = secs / 3600;
+        if h == 1 {
+            "1 hour".to_string()
+        } else {
+            format!("{h} hours")
+        }
+    } else if secs % 60 == 0 {
+        format!("{} min", secs / 60)
+    } else {
+        format!("{secs} s")
+    }
+}
+
+fn make_idle_dropdown(
+    presets: &[u64],
+    current: u64,
+    on_change: impl Fn(u64) + 'static,
+) -> gtk4::DropDown {
+    let mut vals: Vec<u64> = presets.to_vec();
+    if !vals.contains(&current) {
+        vals.push(current);
+        vals.sort_unstable();
+    }
+    let labels: Vec<String> = vals.iter().map(|&s| format_idle_secs(s)).collect();
+    let label_refs: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
+    let model = gtk4::StringList::new(&label_refs);
+    let dd = gtk4::DropDown::new(Some(model), gtk4::Expression::NONE);
+    dd.add_css_class("display-dropdown");
+    dd.set_valign(Align::Center);
+    if let Some(pos) = vals.iter().position(|&v| v == current) {
+        dd.set_selected(pos as u32);
+    }
+    dd.connect_selected_notify(move |d| {
+        let idx = d.selected() as usize;
+        if let Some(&secs) = vals.get(idx) {
+            on_change(secs);
+        }
+    });
+    dd
+}
+
+fn build_power_page() -> GtkBox {
+    let page = GtkBox::new(Orientation::Vertical, 16);
+    page.add_css_class("content-pane");
+    page.set_valign(Align::Start);
+
+    let (d0, l0, s0) = read_idle_conf();
+    let state = Rc::new(RefCell::new((d0, l0, s0)));
+
+    // Screen & Sleep group (slick-idle)
+    let idle_group = GtkBox::new(Orientation::Vertical, 0);
+    idle_group.add_css_class("settings-group");
+
+    let (dpms_row, _) = make_setting_row("Turn Off Screen", "Dim and power off display when idle");
+    {
+        let st = Rc::clone(&state);
+        let dd = make_idle_dropdown(&[0, 60, 120, 300, 600, 900, 1800], d0, move |secs| {
+            let mut cur = st.borrow_mut();
+            cur.0 = secs;
+            write_idle_conf(cur.0, cur.1, cur.2);
+        });
+        dpms_row.append(&dd);
+    }
+    idle_group.append(&dpms_row);
+    idle_group.append(&make_row_sep());
+
+    let (lock_row, _) = make_setting_row("Lock Screen", "Automatically lock session after inactivity");
+    {
+        let st = Rc::clone(&state);
+        let dd = make_idle_dropdown(&[0, 60, 120, 300, 600, 900, 1800, 3600], l0, move |secs| {
+            let mut cur = st.borrow_mut();
+            cur.1 = secs;
+            write_idle_conf(cur.0, cur.1, cur.2);
+        });
+        lock_row.append(&dd);
+    }
+    idle_group.append(&lock_row);
+    idle_group.append(&make_row_sep());
+
+    let (susp_row, _) = make_setting_row("Automatic Sleep", "Suspend system when idle");
+    {
+        let st = Rc::clone(&state);
+        let dd = make_idle_dropdown(&[0, 300, 600, 900, 1800, 3600, 7200], s0, move |secs| {
+            let mut cur = st.borrow_mut();
+            cur.2 = secs;
+            write_idle_conf(cur.0, cur.1, cur.2);
+        });
+        susp_row.append(&dd);
+    }
+    idle_group.append(&susp_row);
+
+    page.append(&idle_group);
+
+    // Session Power group
+    let pwr_group = GtkBox::new(Orientation::Vertical, 0);
+    pwr_group.add_css_class("settings-group");
+    let (pwr_row, _) = make_setting_row("Session Power", "Restart or shut down SlickOS");
+    let btns = GtkBox::new(Orientation::Horizontal, 8);
+    btns.set_valign(Align::Center);
+    let reboot_btn = Button::with_label("Restart");
+    reboot_btn.add_css_class("pill-btn");
+    let poweroff_btn = Button::with_label("Shut Down");
+    poweroff_btn.add_css_class("danger-pill-btn");
+    reboot_btn.connect_clicked(|_| {
+        let _ = Command::new("doas").arg("/sbin/reboot").spawn();
+    });
+    poweroff_btn.connect_clicked(|_| {
+        let _ = Command::new("doas").arg("/sbin/poweroff").spawn();
+    });
+    btns.append(&reboot_btn);
+    btns.append(&poweroff_btn);
+    pwr_row.append(&btns);
+    pwr_group.append(&pwr_row);
+    page.append(&pwr_group);
+
+    page
+}
+
 fn build_ui(app: &Application) {
     let provider = Rc::new(CssProvider::new());
     if let Some(display) = gdk::Display::default() {
@@ -1653,35 +1820,7 @@ fn build_ui(app: &Application) {
     stack.add_named(&wrap_scroll(&datetime_page), Some("datetime"));
 
     // Power page
-    let power_page = GtkBox::new(Orientation::Vertical, 12);
-    power_page.add_css_class("content-pane");
-    let pwr_card = GtkBox::new(Orientation::Horizontal, 10);
-    pwr_card.add_css_class("field-card");
-    let p_txt = GtkBox::new(Orientation::Vertical, 2);
-    p_txt.set_hexpand(true);
-    let p_k = Label::new(Some("Session Power"));
-    p_k.add_css_class("field-label");
-    p_k.set_halign(Align::Start);
-    let p_v = Label::new(Some("Restart or shut down SlickOS"));
-    p_v.add_css_class("field-value");
-    p_v.set_halign(Align::Start);
-    p_txt.append(&p_k);
-    p_txt.append(&p_v);
-    let reboot_btn = Button::with_label("Restart");
-    reboot_btn.add_css_class("pill-btn");
-    let poweroff_btn = Button::with_label("Shut Down");
-    poweroff_btn.add_css_class("danger-pill-btn");
-    pwr_card.append(&p_txt);
-    pwr_card.append(&reboot_btn);
-    pwr_card.append(&poweroff_btn);
-    power_page.append(&pwr_card);
-
-    reboot_btn.connect_clicked(|_| {
-        let _ = Command::new("doas").arg("/sbin/reboot").spawn();
-    });
-    poweroff_btn.connect_clicked(|_| {
-        let _ = Command::new("doas").arg("/sbin/poweroff").spawn();
-    });
+    let power_page = build_power_page();
     stack.add_named(&wrap_scroll(&power_page), Some("power"));
 
     // Appearance page
