@@ -1122,36 +1122,7 @@ fn build_keyboard_page() -> GtkBox {
     group.append(&rate_row);
     group.append(&make_row_sep());
 
-    // 4. Caps Lock behavior
-    let (caps_row, _) = make_setting_row("Caps Lock Key", "Remap Caps Lock using XKB options");
-    let cur_opt = get_wayfire_input_key("xkb_options").unwrap_or_default();
-    let caps_opts: &[(&str, &str)] = &[
-        ("", "Default"),
-        ("caps:escape", "Escape"),
-        ("ctrl:nocaps", "Control"),
-        ("caps:swapescape", "Swap with Escape"),
-    ];
-    let caps_labels: Vec<&str> = caps_opts.iter().map(|(_, l)| *l).collect();
-    let caps_list = gtk4::StringList::new(&caps_labels);
-    let caps_dd = gtk4::DropDown::new(Some(caps_list), gtk4::Expression::NONE);
-    caps_dd.add_css_class("display-dropdown");
-    caps_dd.set_valign(Align::Center);
-    if let Some(pos) = caps_opts.iter().position(|(o, _)| *o == cur_opt) {
-        caps_dd.set_selected(pos as u32);
-    }
-    {
-        caps_dd.connect_selected_notify(move |dd| {
-            let idx = dd.selected() as usize;
-            if let Some((opt, _)) = caps_opts.get(idx) {
-                set_wayfire_input_key("xkb_options", opt);
-            }
-        });
-    }
-    caps_row.append(&caps_dd);
-    group.append(&caps_row);
-    group.append(&make_row_sep());
-
-    // 5. Num Lock on startup
+    // 4. Num Lock on startup
     let (num_row, _) = make_setting_row("Num Lock on Startup", "Enable Num Lock when session starts");
     let num_track = GtkBox::new(Orientation::Horizontal, 2);
     num_track.add_css_class("seg-track");
