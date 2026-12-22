@@ -403,3 +403,29 @@ window.settings-win {
     font-size: 12.5px;
     font-weight: 600;
 }
+
+.display-dropdown > popover > contents {
+    background-color: rgba(242, 244, 248, 0.94);
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    border-radius: 14px;
+    padding: 6px;
+    box-shadow: 0 14px 34px rgba(15, 23, 42, 0.16);
+}
+
+.display-dropdown > popover listview {
+    background-color: transparent;
+}
+
+.display-dropdown > popover listview > row {
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: #0f172a;
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+.display-dropdown > popover listview > row:hover,
+.display-dropdown > popover listview > row:selected {
+    background-color: rgba(15, 23, 42, 0.08);
+    color: #0f172a;
+}

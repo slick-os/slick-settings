@@ -416,6 +416,7 @@ fn make_row_sep() -> gtk4::Separator {
 fn build_display_page() -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 16);
     page.add_css_class("content-pane");
+    page.set_valign(Align::Start);
 
     for (out_name, modes) in read_drm_outputs() {
         let (cur_mode, cur_scale, cur_rot) = read_wayfire_output(&out_name);
@@ -431,14 +432,17 @@ fn build_display_page() -> GtkBox {
         let mockup_wrap = GtkBox::new(Orientation::Vertical, 0);
         mockup_wrap.add_css_class("display-mockup-wrap");
         mockup_wrap.set_halign(Align::Center);
+        mockup_wrap.set_valign(Align::Start);
+        mockup_wrap.set_vexpand(false);
 
         let mockup = GtkBox::new(Orientation::Vertical, 4);
         mockup.add_css_class("display-mockup");
         mockup.set_valign(Align::Center);
         mockup.set_halign(Align::Center);
+        mockup.set_vexpand(false);
         let inner = GtkBox::new(Orientation::Vertical, 4);
         inner.set_valign(Align::Center);
-        inner.set_vexpand(true);
+        inner.set_vexpand(false);
         inner.set_halign(Align::Center);
         let m_name = Label::new(Some(&out_name));
         m_name.add_css_class("display-mockup-name");

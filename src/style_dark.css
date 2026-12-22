@@ -411,3 +411,29 @@ window.settings-win {
     background-color: @slick_surface_hover;
     border-color: @slick_border_strong;
 }
+
+.display-dropdown > popover > contents {
+    background-color: @slick_glass;
+    border: 1px solid @slick_border;
+    border-radius: 14px;
+    padding: 6px;
+    box-shadow: inset 0 1px 0 @slick_highlight, 0 14px 34px rgba(0, 0, 0, 0.45);
+}
+
+.display-dropdown > popover listview {
+    background-color: transparent;
+}
+
+.display-dropdown > popover listview > row {
+    border-radius: 8px;
+    padding: 6px 10px;
+    color: @slick_fg;
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+.display-dropdown > popover listview > row:hover,
+.display-dropdown > popover listview > row:selected {
+    background-color: @slick_surface_hover;
+    color: @slick_fg;
+}
