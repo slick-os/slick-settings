@@ -4,8 +4,9 @@ use gtk4::prelude::*;
 use gtk4::{
     Align, Application, ApplicationWindow, Box as GtkBox, Button, CenterBox, ContentFit,
     CssProvider, Entry, FlowBox, Image, Label, Orientation, Picture, Scale, ScrolledWindow,
-    SelectionMode, Settings, Stack, StackTransitionType,
+    SelectionMode, Stack, StackTransitionType,
 };
+use std::cell::RefCell;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -738,40 +739,52 @@ fn build_ui(app: &Application) {
     style_hdr.append(&style_v);
     style_card.append(&style_hdr);
 
-    let theme_row = GtkBox::new(Orientation::Horizontal, 14);
+    let theme_row = FlowBox::new();
+    theme_row.set_selection_mode(SelectionMode::None);
+    theme_row.set_row_spacing(12);
+    theme_row.set_column_spacing(14);
+    theme_row.set_min_children_per_line(2);
+    theme_row.set_max_children_per_line(5);
     theme_row.set_halign(Align::Start);
-    let light_btn = make_theme_card("Light", false);
-    let dark_btn = make_theme_card("Dark", true);
-    if active_theme == "dark" {
-        dark_btn.add_css_class("selected");
-    } else {
-        light_btn.add_css_class("selected");
-    }
-    theme_row.append(&light_btn);
-    theme_row.append(&dark_btn);
-    style_card.append(&theme_row);
-    app_page.append(&style_card);
 
-    {
+    let themes = slick_theme::list_available_themes();
+    let theme_btns: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+    for tname in &themes {
+        let mut chars = tname.chars();
+        let label = match chars.next() {
+            Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+            None => tname.clone(),
+        };
+        let btn = make_theme_card(&label, !slick_theme::is_light(tname));
+        if tname == &active_theme {
+            btn.add_css_class("selected");
+        }
+        theme_row.insert(&btn, -1);
+        theme_btns.borrow_mut().push((tname.clone(), btn));
+    }
+
+    for (tname, btn) in theme_btns.borrow().iter() {
         let prov = Rc::clone(&provider);
-        let l = light_btn.clone();
-        let d = dark_btn.clone();
-        light_btn.connect_clicked(move |_| {
-            apply_theme("light", &prov);
-            l.add_css_class("selected");
-            d.remove_css_class("selected");
+        let all = Rc::clone(&theme_btns);
+        let target = tname.clone();
+        btn.connect_clicked(move |_| {
+            apply_theme(&target, &prov);
+            for (n, b) in all.borrow().iter() {
+                if n == &target {
+                    b.add_css_class("selected");
+                } else {
+                    b.remove_css_class("selected");
+                }
+            }
         });
     }
-    {
-        let prov = Rc::clone(&provider);
-        let l = light_btn.clone();
-        let d = dark_btn.clone();
-        dark_btn.connect_clicked(move |_| {
-            apply_theme("dark", &prov);
-            d.add_css_class("selected");
-            l.remove_css_class("selected");
-        });
-    }
+
+    style_card.append(&theme_row);
+    let custom_hint = Label::new(Some("Custom themes: ~/.config/slickos/themes/*.css"));
+    custom_hint.add_css_class("card-sub");
+    custom_hint.set_halign(Align::Start);
+    style_card.append(&custom_hint);
+    app_page.append(&style_card);
 
     let active_wp = read_wallpaper();
     let presets = [
