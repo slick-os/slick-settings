@@ -893,6 +893,327 @@ fn build_datetime_page() -> GtkBox {
     page
 }
 
+fn wayfire_config_path() -> PathBuf {
+    config_home().join("wayfire.ini")
+}
+
+fn get_wayfire_input_key(key: &str) -> Option<String> {
+    let content = fs::read_to_string(wayfire_config_path()).ok()?;
+    let mut in_input = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_input = trimmed == "[input]";
+            continue;
+        }
+        if in_input {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim() == key {
+                    return Some(v.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn set_wayfire_input_key(key: &str, value: &str) {
+    let path = wayfire_config_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let content = fs::read_to_string(&path).unwrap_or_default();
+    let new_line = format!("{key} = {value}");
+    let mut out: Vec<String> = Vec::new();
+    let mut in_input = false;
+    let mut found_section = false;
+    let mut updated = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_input && !updated {
+                out.push(new_line.clone());
+                updated = true;
+            }
+            in_input = trimmed == "[input]";
+            if in_input {
+                found_section = true;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        if in_input {
+            if let Some((k, _)) = trimmed.split_once('=') {
+                if k.trim() == key {
+                    if !value.is_empty() {
+                        out.push(new_line.clone());
+                    }
+                    updated = true;
+                    continue;
+                }
+            }
+        }
+        out.push(line.to_string());
+    }
+
+    if in_input && !updated && !value.is_empty() {
+        out.push(new_line.clone());
+        updated = true;
+    }
+    if !found_section && !value.is_empty() {
+        if !out.is_empty() && !out.last().is_some_and(|l| l.is_empty()) {
+            out.push(String::new());
+        }
+        out.push("[input]".to_string());
+        out.push(new_line);
+    } else if !updated && value.is_empty() {
+        // Nothing to remove.
+    }
+
+    let final_text = format!("{}\n", out.join("\n"));
+    let tmp = path.with_extension("ini.tmp");
+    if fs::write(&tmp, &final_text).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    } else {
+        let _ = fs::write(&path, &final_text);
+    }
+}
+
+fn build_keyboard_page() -> GtkBox {
+    let page = GtkBox::new(Orientation::Vertical, 16);
+    page.add_css_class("content-pane");
+    page.set_valign(Align::Start);
+
+    // Grouped keyboard settings card
+    let group = GtkBox::new(Orientation::Vertical, 0);
+    group.add_css_class("settings-group");
+
+    // 1. Keyboard layout
+    let (layout_row, _) = make_setting_row("Keyboard Layout", "Active XKB layout in Wayfire");
+    let cur_layout = get_wayfire_input_key("xkb_layout").unwrap_or_else(|| "pl".to_string());
+    let mut layouts: Vec<(String, String)> = [
+        ("pl", "Polish (pl)"),
+        ("us", "English US (us)"),
+        ("gb", "English UK (gb)"),
+        ("de", "German (de)"),
+        ("fr", "French (fr)"),
+        ("es", "Spanish (es)"),
+        ("it", "Italian (it)"),
+        ("cs", "Czech (cs)"),
+        ("uk", "Ukrainian (uk)"),
+        ("ru", "Russian (ru)"),
+        ("se", "Swedish (se)"),
+        ("no", "Norwegian (no)"),
+        ("dk", "Danish (dk)"),
+        ("fi", "Finnish (fi)"),
+        ("nl", "Dutch (nl)"),
+        ("pt", "Portuguese (pt)"),
+        ("jp", "Japanese (jp)"),
+        ("kr", "Korean (kr)"),
+    ]
+    .iter()
+    .map(|(code, label)| (code.to_string(), label.to_string()))
+    .collect();
+    if !layouts.iter().any(|(c, _)| c == &cur_layout) {
+        layouts.insert(0, (cur_layout.clone(), format!("Custom ({cur_layout})")));
+    }
+    let layout_labels: Vec<&str> = layouts.iter().map(|(_, l)| l.as_str()).collect();
+    let layout_list = gtk4::StringList::new(&layout_labels);
+    let layout_dd = gtk4::DropDown::new(Some(layout_list), gtk4::Expression::NONE);
+    layout_dd.add_css_class("display-dropdown");
+    layout_dd.set_valign(Align::Center);
+    if let Some(pos) = layouts.iter().position(|(c, _)| c == &cur_layout) {
+        layout_dd.set_selected(pos as u32);
+    }
+    {
+        let layouts_c = layouts.clone();
+        layout_dd.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            if let Some((code, _)) = layouts_c.get(idx) {
+                set_wayfire_input_key("xkb_layout", code);
+            }
+        });
+    }
+    layout_row.append(&layout_dd);
+    group.append(&layout_row);
+    group.append(&make_row_sep());
+
+    // 2. Repeat delay
+    let (delay_row, _) = make_setting_row("Repeat Delay", "Delay before a held key starts repeating");
+    let delay_track = GtkBox::new(Orientation::Horizontal, 2);
+    delay_track.add_css_class("seg-track");
+    delay_track.set_valign(Align::Center);
+    let cur_delay = get_wayfire_input_key("kb_repeat_delay")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(400);
+    let delay_opts: &[(u32, &str)] = &[
+        (250, "250 ms"),
+        (400, "400 ms"),
+        (600, "600 ms"),
+        (800, "800 ms"),
+    ];
+    let delay_btns: Vec<(u32, Button)> = delay_opts
+        .iter()
+        .map(|&(ms, label)| {
+            let btn = Button::with_label(label);
+            btn.add_css_class("seg-btn");
+            if ms == cur_delay {
+                btn.add_css_class("active");
+            }
+            (ms, btn)
+        })
+        .collect();
+    for (ms, btn) in &delay_btns {
+        let all = delay_btns.clone();
+        let ms_val = *ms;
+        btn.connect_clicked(move |_| {
+            set_wayfire_input_key("kb_repeat_delay", &ms_val.to_string());
+            for (v, b) in &all {
+                if *v == ms_val {
+                    b.add_css_class("active");
+                } else {
+                    b.remove_css_class("active");
+                }
+            }
+        });
+        delay_track.append(btn);
+    }
+    delay_row.append(&delay_track);
+    group.append(&delay_row);
+    group.append(&make_row_sep());
+
+    // 3. Repeat rate
+    let (rate_row, _) = make_setting_row("Repeat Rate", "Characters repeated per second");
+    let rate_track = GtkBox::new(Orientation::Horizontal, 2);
+    rate_track.add_css_class("seg-track");
+    rate_track.set_valign(Align::Center);
+    let cur_rate = get_wayfire_input_key("kb_repeat_rate")
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(35);
+    let rate_opts: &[(u32, &str)] = &[(20, "20/s"), (35, "35/s"), (50, "50/s"), (75, "75/s")];
+    let rate_btns: Vec<(u32, Button)> = rate_opts
+        .iter()
+        .map(|&(rate, label)| {
+            let btn = Button::with_label(label);
+            btn.add_css_class("seg-btn");
+            if rate == cur_rate {
+                btn.add_css_class("active");
+            }
+            (rate, btn)
+        })
+        .collect();
+    for (rate, btn) in &rate_btns {
+        let all = rate_btns.clone();
+        let rate_val = *rate;
+        btn.connect_clicked(move |_| {
+            set_wayfire_input_key("kb_repeat_rate", &rate_val.to_string());
+            for (v, b) in &all {
+                if *v == rate_val {
+                    b.add_css_class("active");
+                } else {
+                    b.remove_css_class("active");
+                }
+            }
+        });
+        rate_track.append(btn);
+    }
+    rate_row.append(&rate_track);
+    group.append(&rate_row);
+    group.append(&make_row_sep());
+
+    // 4. Caps Lock behavior
+    let (caps_row, _) = make_setting_row("Caps Lock Key", "Remap Caps Lock using XKB options");
+    let cur_opt = get_wayfire_input_key("xkb_options").unwrap_or_default();
+    let caps_opts: &[(&str, &str)] = &[
+        ("", "Default"),
+        ("caps:escape", "Escape"),
+        ("ctrl:nocaps", "Control"),
+        ("caps:swapescape", "Swap with Escape"),
+    ];
+    let caps_labels: Vec<&str> = caps_opts.iter().map(|(_, l)| *l).collect();
+    let caps_list = gtk4::StringList::new(&caps_labels);
+    let caps_dd = gtk4::DropDown::new(Some(caps_list), gtk4::Expression::NONE);
+    caps_dd.add_css_class("display-dropdown");
+    caps_dd.set_valign(Align::Center);
+    if let Some(pos) = caps_opts.iter().position(|(o, _)| *o == cur_opt) {
+        caps_dd.set_selected(pos as u32);
+    }
+    {
+        caps_dd.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            if let Some((opt, _)) = caps_opts.get(idx) {
+                set_wayfire_input_key("xkb_options", opt);
+            }
+        });
+    }
+    caps_row.append(&caps_dd);
+    group.append(&caps_row);
+    group.append(&make_row_sep());
+
+    // 5. Num Lock on startup
+    let (num_row, _) = make_setting_row("Num Lock on Startup", "Enable Num Lock when session starts");
+    let num_track = GtkBox::new(Orientation::Horizontal, 2);
+    num_track.add_css_class("seg-track");
+    num_track.set_valign(Align::Center);
+    let num_on = get_wayfire_input_key("kb_numlock_default_state")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let num_off_btn = Button::with_label("Off");
+    num_off_btn.add_css_class("seg-btn");
+    let num_on_btn = Button::with_label("On");
+    num_on_btn.add_css_class("seg-btn");
+    if num_on {
+        num_on_btn.add_css_class("active");
+    } else {
+        num_off_btn.add_css_class("active");
+    }
+    {
+        let on_c = num_on_btn.clone();
+        let off_c = num_off_btn.clone();
+        num_off_btn.connect_clicked(move |_| {
+            set_wayfire_input_key("kb_numlock_default_state", "false");
+            off_c.add_css_class("active");
+            on_c.remove_css_class("active");
+        });
+    }
+    {
+        let on_c = num_on_btn.clone();
+        let off_c = num_off_btn.clone();
+        num_on_btn.connect_clicked(move |_| {
+            set_wayfire_input_key("kb_numlock_default_state", "true");
+            on_c.add_css_class("active");
+            off_c.remove_css_class("active");
+        });
+    }
+    num_track.append(&num_off_btn);
+    num_track.append(&num_on_btn);
+    num_row.append(&num_track);
+    group.append(&num_row);
+
+    page.append(&group);
+
+    // Test area card
+    let test_card = GtkBox::new(Orientation::Vertical, 8);
+    test_card.add_css_class("settings-group");
+    let test_inner = GtkBox::new(Orientation::Vertical, 6);
+    test_inner.set_margin_top(12);
+    test_inner.set_margin_bottom(12);
+    test_inner.set_margin_start(16);
+    test_inner.set_margin_end(16);
+    let test_lbl = Label::new(Some("Test Keyboard"));
+    test_lbl.add_css_class("field-label");
+    test_lbl.set_halign(Align::Start);
+    let test_entry = Entry::new();
+    test_entry.set_placeholder_text(Some("Type here to test layout and repeat rate..."));
+    test_entry.add_css_class("field-entry");
+    test_inner.append(&test_lbl);
+    test_inner.append(&test_entry);
+    test_card.append(&test_inner);
+    page.append(&test_card);
+
+    page
+}
+
 fn build_ui(app: &Application) {
     let provider = Rc::new(CssProvider::new());
     if let Some(display) = gdk::Display::default() {
@@ -968,6 +1289,7 @@ fn build_ui(app: &Application) {
     let nav_bluetooth = make_nav_button(ICON_BLUETOOTH, "Bluetooth");
     let nav_sound = make_nav_button(ICON_SOUND, "Sound");
     let nav_display = make_nav_button(ICON_APPEARANCE, "Display");
+    let nav_keyboard = make_nav_button(ICON_ABOUT, "Keyboard");
     let nav_datetime = make_nav_button(ICON_ABOUT, "Date & Time");
     let nav_power = make_nav_button(ICON_POWER, "Power");
     let nav_appearance = make_nav_button(ICON_APPEARANCE, "Appearance");
@@ -979,6 +1301,7 @@ fn build_ui(app: &Application) {
         &nav_bluetooth,
         &nav_sound,
         &nav_display,
+        &nav_keyboard,
         &nav_datetime,
         &nav_power,
         &nav_appearance,
@@ -1350,6 +1673,10 @@ fn build_ui(app: &Application) {
     let display_page = build_display_page();
     stack.add_named(&wrap_scroll(&display_page), Some("display"));
 
+    // Keyboard page
+    let keyboard_page = build_keyboard_page();
+    stack.add_named(&wrap_scroll(&keyboard_page), Some("keyboard"));
+
     // Date & Time page
     let datetime_page = build_datetime_page();
     stack.add_named(&wrap_scroll(&datetime_page), Some("datetime"));
@@ -1688,6 +2015,7 @@ fn build_ui(app: &Application) {
         (nav_bluetooth.clone(), "bluetooth", "Bluetooth"),
         (nav_sound.clone(), "sound", "Sound"),
         (nav_display.clone(), "display", "Display"),
+        (nav_keyboard.clone(), "keyboard", "Keyboard"),
         (nav_datetime.clone(), "datetime", "Date & Time"),
         (nav_power.clone(), "power", "Power"),
         (nav_appearance.clone(), "appearance", "Appearance"),
