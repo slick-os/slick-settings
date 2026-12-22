@@ -629,6 +629,270 @@ fn build_display_page() -> GtkBox {
     page
 }
 
+fn read_current_timezone() -> String {
+    if let Ok(out) = Command::new("timedatectl")
+        .args(["show", "-p", "Timezone", "--value"])
+        .output()
+    {
+        let tz = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !tz.is_empty() {
+            return tz;
+        }
+    }
+    if let Ok(link) = fs::read_link("/etc/localtime") {
+        let s = link.to_string_lossy();
+        if let Some((_, tz)) = s.split_once("zoneinfo/") {
+            return tz.to_string();
+        }
+    }
+    "UTC".to_string()
+}
+
+fn read_ntp_enabled() -> bool {
+    Command::new("timedatectl")
+        .args(["show", "-p", "NTP", "--value"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "yes")
+        .unwrap_or(false)
+}
+
+fn read_clock_format() -> String {
+    match fs::read_to_string(config_home().join("slickos/clock_format"))
+        .unwrap_or_default()
+        .trim()
+    {
+        "12h" => "12h".to_string(),
+        _ => "24h".to_string(),
+    }
+}
+
+fn format_now(fmt: &str) -> (String, String) {
+    let time_fmt = if fmt == "12h" { "%I:%M:%S %p" } else { "%H:%M:%S" };
+    let t = Command::new("date")
+        .arg(format!("+{time_fmt}"))
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|_| "--:--:--".to_string());
+    let d = Command::new("date")
+        .arg("+%A, %d %B %Y")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    (t, d)
+}
+
+fn build_datetime_page() -> GtkBox {
+    let page = GtkBox::new(Orientation::Vertical, 16);
+    page.add_css_class("content-pane");
+    page.set_valign(Align::Start);
+
+    let cur_fmt = Rc::new(RefCell::new(read_clock_format()));
+    let cur_tz = Rc::new(RefCell::new(read_current_timezone()));
+
+    // Live clock header card
+    let clock_card = GtkBox::new(Orientation::Vertical, 4);
+    clock_card.add_css_class("settings-group");
+    clock_card.set_halign(Align::Fill);
+    let clock_inner = GtkBox::new(Orientation::Vertical, 4);
+    clock_inner.set_margin_top(14);
+    clock_inner.set_margin_bottom(14);
+    clock_inner.set_halign(Align::Center);
+
+    let (t_str, d_str) = format_now(&cur_fmt.borrow());
+    let time_lbl = Label::new(Some(&t_str));
+    time_lbl.add_css_class("about-brand-title");
+    let date_lbl = Label::new(Some(&format!("{d_str}  •  {}", cur_tz.borrow())));
+    date_lbl.add_css_class("row-sub");
+    clock_inner.append(&time_lbl);
+    clock_inner.append(&date_lbl);
+    clock_card.append(&clock_inner);
+    page.append(&clock_card);
+
+    // Grouped settings card
+    let group = GtkBox::new(Orientation::Vertical, 0);
+    group.add_css_class("settings-group");
+
+    // 1. Timezone row
+    let (tz_row, _) = make_setting_row("Time Zone", "Select your local time zone");
+    let mut zones: Vec<String> = [
+        "UTC",
+        "Europe/Warsaw",
+        "Europe/London",
+        "Europe/Berlin",
+        "Europe/Paris",
+        "Europe/Madrid",
+        "Europe/Rome",
+        "Europe/Prague",
+        "Europe/Kyiv",
+        "America/New_York",
+        "America/Chicago",
+        "America/Denver",
+        "America/Los_Angeles",
+        "America/Toronto",
+        "America/Sao_Paulo",
+        "Asia/Tokyo",
+        "Asia/Seoul",
+        "Asia/Shanghai",
+        "Asia/Singapore",
+        "Australia/Sydney",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    if !zones.contains(&cur_tz.borrow()) {
+        zones.insert(0, cur_tz.borrow().clone());
+    }
+    let zone_refs: Vec<&str> = zones.iter().map(|s| s.as_str()).collect();
+    let tz_list = gtk4::StringList::new(&zone_refs);
+    let tz_dd = gtk4::DropDown::new(Some(tz_list), gtk4::Expression::NONE);
+    tz_dd.add_css_class("display-dropdown");
+    tz_dd.set_valign(Align::Center);
+    if let Some(pos) = zones.iter().position(|z| z == &*cur_tz.borrow()) {
+        tz_dd.set_selected(pos as u32);
+    }
+    {
+        let zones_c = zones.clone();
+        let tz_state = Rc::clone(&cur_tz);
+        let fmt_c = Rc::clone(&cur_fmt);
+        let tl = time_lbl.clone();
+        let dl = date_lbl.clone();
+        tz_dd.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            if let Some(z) = zones_c.get(idx) {
+                *tz_state.borrow_mut() = z.clone();
+                let z_esc = z.replace('\'', "'\\''");
+                let cmd = format!(
+                    "doas timedatectl set-timezone '{z_esc}' >/dev/null 2>&1 || doas ln -sf '/usr/share/zoneinfo/{z_esc}' /etc/localtime"
+                );
+                let _ = Command::new("sh").args(["-c", &cmd]).status();
+                let (t, d) = format_now(&fmt_c.borrow());
+                tl.set_text(&t);
+                dl.set_text(&format!("{d}  •  {z}"));
+            }
+        });
+    }
+    tz_row.append(&tz_dd);
+    group.append(&tz_row);
+    group.append(&make_row_sep());
+
+    // 2. Automatic time (NTP) row
+    let (ntp_row, _) = make_setting_row("Automatic Time", "Sync clock using network time (NTP)");
+    let ntp_track = GtkBox::new(Orientation::Horizontal, 2);
+    ntp_track.add_css_class("seg-track");
+    ntp_track.set_valign(Align::Center);
+    let ntp_on = read_ntp_enabled();
+    let ntp_off_btn = Button::with_label("Off");
+    ntp_off_btn.add_css_class("seg-btn");
+    let ntp_on_btn = Button::with_label("On");
+    ntp_on_btn.add_css_class("seg-btn");
+    if ntp_on {
+        ntp_on_btn.add_css_class("active");
+    } else {
+        ntp_off_btn.add_css_class("active");
+    }
+    {
+        let on_c = ntp_on_btn.clone();
+        let off_c = ntp_off_btn.clone();
+        ntp_off_btn.connect_clicked(move |_| {
+            let _ = Command::new("doas")
+                .args(["timedatectl", "set-ntp", "false"])
+                .spawn();
+            off_c.add_css_class("active");
+            on_c.remove_css_class("active");
+        });
+    }
+    {
+        let on_c = ntp_on_btn.clone();
+        let off_c = ntp_off_btn.clone();
+        ntp_on_btn.connect_clicked(move |_| {
+            let _ = Command::new("doas")
+                .args(["timedatectl", "set-ntp", "true"])
+                .spawn();
+            on_c.add_css_class("active");
+            off_c.remove_css_class("active");
+        });
+    }
+    ntp_track.append(&ntp_off_btn);
+    ntp_track.append(&ntp_on_btn);
+    ntp_row.append(&ntp_track);
+    group.append(&ntp_row);
+    group.append(&make_row_sep());
+
+    // 3. Time format (24h / 12h) row
+    let (fmt_row, _) = make_setting_row("Time Format", "Choose 24-hour or 12-hour clock");
+    let fmt_track = GtkBox::new(Orientation::Horizontal, 2);
+    fmt_track.add_css_class("seg-track");
+    fmt_track.set_valign(Align::Center);
+    let btn_24 = Button::with_label("24-hour");
+    btn_24.add_css_class("seg-btn");
+    let btn_12 = Button::with_label("12-hour");
+    btn_12.add_css_class("seg-btn");
+    if cur_fmt.borrow().as_str() == "12h" {
+        btn_12.add_css_class("active");
+    } else {
+        btn_24.add_css_class("active");
+    }
+    {
+        let f_c = Rc::clone(&cur_fmt);
+        let tz_c = Rc::clone(&cur_tz);
+        let b24 = btn_24.clone();
+        let b12 = btn_12.clone();
+        let tl = time_lbl.clone();
+        let dl = date_lbl.clone();
+        btn_24.connect_clicked(move |_| {
+            *f_c.borrow_mut() = "24h".to_string();
+            let dir = config_home().join("slickos");
+            let _ = fs::create_dir_all(&dir);
+            let _ = fs::write(dir.join("clock_format"), "24h\n");
+            b24.add_css_class("active");
+            b12.remove_css_class("active");
+            let (t, d) = format_now("24h");
+            tl.set_text(&t);
+            dl.set_text(&format!("{d}  •  {}", tz_c.borrow()));
+        });
+    }
+    {
+        let f_c = Rc::clone(&cur_fmt);
+        let tz_c = Rc::clone(&cur_tz);
+        let b24 = btn_24.clone();
+        let b12 = btn_12.clone();
+        let tl = time_lbl.clone();
+        let dl = date_lbl.clone();
+        btn_12.connect_clicked(move |_| {
+            *f_c.borrow_mut() = "12h".to_string();
+            let dir = config_home().join("slickos");
+            let _ = fs::create_dir_all(&dir);
+            let _ = fs::write(dir.join("clock_format"), "12h\n");
+            b12.add_css_class("active");
+            b24.remove_css_class("active");
+            let (t, d) = format_now("12h");
+            tl.set_text(&t);
+            dl.set_text(&format!("{d}  •  {}", tz_c.borrow()));
+        });
+    }
+    fmt_track.append(&btn_24);
+    fmt_track.append(&btn_12);
+    fmt_row.append(&fmt_track);
+    group.append(&fmt_row);
+
+    page.append(&group);
+
+    // Tick live clock every second while visible
+    let tl_w = time_lbl.downgrade();
+    let dl_w = date_lbl.downgrade();
+    glib::timeout_add_seconds_local(1, move || {
+        let (Some(tl), Some(dl)) = (tl_w.upgrade(), dl_w.upgrade()) else {
+            return glib::ControlFlow::Break;
+        };
+        let (t, d) = format_now(&cur_fmt.borrow());
+        tl.set_text(&t);
+        dl.set_text(&format!("{d}  •  {}", cur_tz.borrow()));
+        glib::ControlFlow::Continue
+    });
+
+    page
+}
+
 fn build_ui(app: &Application) {
     let provider = Rc::new(CssProvider::new());
     if let Some(display) = gdk::Display::default() {
@@ -704,6 +968,7 @@ fn build_ui(app: &Application) {
     let nav_bluetooth = make_nav_button(ICON_BLUETOOTH, "Bluetooth");
     let nav_sound = make_nav_button(ICON_SOUND, "Sound");
     let nav_display = make_nav_button(ICON_APPEARANCE, "Display");
+    let nav_datetime = make_nav_button(ICON_ABOUT, "Date & Time");
     let nav_power = make_nav_button(ICON_POWER, "Power");
     let nav_appearance = make_nav_button(ICON_APPEARANCE, "Appearance");
     let nav_about = make_nav_button(ICON_ABOUT, "About PC");
@@ -714,6 +979,7 @@ fn build_ui(app: &Application) {
         &nav_bluetooth,
         &nav_sound,
         &nav_display,
+        &nav_datetime,
         &nav_power,
         &nav_appearance,
         &nav_about,
@@ -1084,6 +1350,10 @@ fn build_ui(app: &Application) {
     let display_page = build_display_page();
     stack.add_named(&wrap_scroll(&display_page), Some("display"));
 
+    // Date & Time page
+    let datetime_page = build_datetime_page();
+    stack.add_named(&wrap_scroll(&datetime_page), Some("datetime"));
+
     // Power page
     let power_page = GtkBox::new(Orientation::Vertical, 12);
     power_page.add_css_class("content-pane");
@@ -1418,6 +1688,7 @@ fn build_ui(app: &Application) {
         (nav_bluetooth.clone(), "bluetooth", "Bluetooth"),
         (nav_sound.clone(), "sound", "Sound"),
         (nav_display.clone(), "display", "Display"),
+        (nav_datetime.clone(), "datetime", "Date & Time"),
         (nav_power.clone(), "power", "Power"),
         (nav_appearance.clone(), "appearance", "Appearance"),
         (nav_about.clone(), "about", "About PC"),
