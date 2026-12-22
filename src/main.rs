@@ -36,11 +36,7 @@ fn config_home() -> PathBuf {
 }
 
 fn current_theme() -> String {
-    let path = config_home().join("slickos/theme");
-    match fs::read_to_string(path).unwrap_or_default().trim() {
-        "light" => "light".into(),
-        _ => "dark".into(),
-    }
+    slick_theme::read_theme_name()
 }
 
 fn apply_theme(theme: &str, provider: &CssProvider) {
@@ -49,21 +45,15 @@ fn apply_theme(theme: &str, provider: &CssProvider) {
     let _ = fs::create_dir_all(&slick_dir);
     let _ = fs::write(slick_dir.join("theme"), format!("{theme}\n"));
 
+    let is_light = slick_theme::is_light(theme);
     let foot_dir = cfg.join("foot");
     let _ = fs::create_dir_all(&foot_dir);
-    let foot_cfg = if theme == "dark" {
-        FOOT_DARK_INI
-    } else {
-        FOOT_LIGHT_INI
-    };
+    let foot_cfg = if is_light { FOOT_LIGHT_INI } else { FOOT_DARK_INI };
     let _ = fs::write(foot_dir.join("theme.ini"), foot_cfg);
-    let sig = if theme == "dark" { "-USR1" } else { "-USR2" };
+    let sig = if is_light { "-USR2" } else { "-USR1" };
     let _ = Command::new("pkill").args([sig, "-x", "foot"]).spawn();
 
-    if let Some(settings) = Settings::default() {
-        settings.set_gtk_application_prefer_dark_theme(theme == "dark");
-    }
-    provider.load_from_string(if theme == "dark" { CSS_DARK } else { CSS_LIGHT });
+    slick_theme::apply_css_variants(provider, CSS_DARK, CSS_LIGHT);
 }
 
 fn read_wallpaper() -> String {

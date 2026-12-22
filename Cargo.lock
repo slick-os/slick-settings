@@ -518,6 +518,14 @@ name = "slick-settings"
 version = "0.1.0"
 dependencies = [
  "gtk4",
+ "slick-theme",
+]
+
+[[package]]
+name = "slick-theme"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
 ]
 
 [[package]]
