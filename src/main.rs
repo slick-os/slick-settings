@@ -239,6 +239,345 @@ fn wrap_scroll(page: &GtkBox) -> ScrolledWindow {
     scroll
 }
 
+fn wayfire_ini_path() -> PathBuf {
+    config_home().join("wayfire.ini")
+}
+
+fn read_drm_outputs() -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    if let Ok(entries) = fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let fname = entry.file_name().to_string_lossy().to_string();
+            let Some((_, conn)) = fname.split_once('-') else {
+                continue;
+            };
+            if fs::read_to_string(p.join("status"))
+                .map(|s| s.trim() == "connected")
+                .unwrap_or(false)
+            {
+                let mut modes = Vec::new();
+                if let Ok(m_txt) = fs::read_to_string(p.join("modes")) {
+                    for line in m_txt.lines() {
+                        let m = line.trim().to_string();
+                        if !m.is_empty() && !modes.contains(&m) {
+                            modes.push(m);
+                        }
+                        if modes.len() >= 8 {
+                            break;
+                        }
+                    }
+                }
+                if modes.is_empty() {
+                    modes = vec![
+                        "1920x1080".into(),
+                        "1600x900".into(),
+                        "1280x720".into(),
+                    ];
+                }
+                out.push((conn.to_string(), modes));
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push((
+            "Virtual-1".into(),
+            vec!["1920x1080".into(), "1600x900".into(), "1280x720".into()],
+        ));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn read_wayfire_output(name: &str) -> (String, String, String) {
+    let section = format!("[output:{name}]");
+    let mut mode = String::new();
+    let mut scale = "1.0".to_string();
+    let mut transform = "normal".to_string();
+    if let Ok(txt) = fs::read_to_string(wayfire_ini_path()) {
+        let mut in_sec = false;
+        for line in txt.lines() {
+            let t = line.trim();
+            if t.starts_with('[') && t.ends_with(']') {
+                in_sec = t == section;
+                continue;
+            }
+            if in_sec {
+                if let Some((k, v)) = t.split_once('=') {
+                    let val = v.trim().to_string();
+                    match k.trim() {
+                        "mode" => mode = val.split('@').next().unwrap_or(&val).to_string(),
+                        "scale" => scale = val,
+                        "transform" => transform = val,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    (mode, scale, transform)
+}
+
+fn write_wayfire_output(name: &str, mode: &str, scale: &str, transform: &str) {
+    let path = wayfire_ini_path();
+    let section = format!("[output:{name}]");
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut in_sec = false;
+    let mut found = false;
+
+    for line in existing.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            if in_sec {
+                in_sec = false;
+            }
+            if t == section {
+                in_sec = true;
+                found = true;
+                out_lines.push(section.clone());
+                if !mode.is_empty() {
+                    out_lines.push(format!("mode = {mode}"));
+                }
+                out_lines.push(format!("scale = {scale}"));
+                out_lines.push(format!("transform = {transform}"));
+                continue;
+            }
+        }
+        if !in_sec {
+            out_lines.push(line.to_string());
+        }
+    }
+
+    if !found {
+        if !out_lines.is_empty() && !out_lines.last().unwrap().is_empty() {
+            out_lines.push(String::new());
+        }
+        out_lines.push(section);
+        if !mode.is_empty() {
+            out_lines.push(format!("mode = {mode}"));
+        }
+        out_lines.push(format!("scale = {scale}"));
+        out_lines.push(format!("transform = {transform}"));
+    }
+
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, out_lines.join("\n") + "\n");
+}
+
+fn find_backlight() -> Option<(PathBuf, u32, u32)> {
+    let entries = fs::read_dir("/sys/class/backlight").ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let (Ok(max_s), Ok(cur_s)) = (
+            fs::read_to_string(p.join("max_brightness")),
+            fs::read_to_string(p.join("brightness")),
+        ) {
+            if let (Ok(max), Ok(cur)) = (max_s.trim().parse::<u32>(), cur_s.trim().parse::<u32>()) {
+                if max > 0 {
+                    let pct = ((cur * 100 + max / 2) / max).clamp(1, 100);
+                    return Some((p, max, pct));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_display_page() -> GtkBox {
+    let page = GtkBox::new(Orientation::Vertical, 14);
+    page.add_css_class("content-pane");
+
+    for (out_name, modes) in read_drm_outputs() {
+        let card = GtkBox::new(Orientation::Vertical, 12);
+        card.add_css_class("field-card");
+
+        let title = Label::new(Some(&format!("Display ({out_name})")));
+        title.add_css_class("section-title");
+        title.set_halign(Align::Start);
+        card.append(&title);
+
+        let (cur_mode, cur_scale, cur_rot) = read_wayfire_output(&out_name);
+        let active_mode = Rc::new(RefCell::new(if cur_mode.is_empty() {
+            modes.first().cloned().unwrap_or_default()
+        } else {
+            cur_mode
+        }));
+        let active_scale = Rc::new(RefCell::new(cur_scale));
+        let active_rot = Rc::new(RefCell::new(cur_rot));
+
+        let res_lbl = Label::new(Some("Resolution"));
+        res_lbl.add_css_class("field-label");
+        res_lbl.set_halign(Align::Start);
+        card.append(&res_lbl);
+
+        let res_flow = FlowBox::new();
+        res_flow.set_selection_mode(SelectionMode::None);
+        res_flow.set_row_spacing(8);
+        res_flow.set_column_spacing(8);
+        res_flow.set_min_children_per_line(2);
+        res_flow.set_max_children_per_line(4);
+        let res_btns: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+        for m in &modes {
+            let b = Button::with_label(m);
+            b.add_css_class("pill-btn");
+            if m == &*active_mode.borrow() {
+                b.add_css_class("active");
+            }
+            res_flow.insert(&b, -1);
+            res_btns.borrow_mut().push((m.clone(), b));
+        }
+        for (m, b) in res_btns.borrow().iter() {
+            let target = m.clone();
+            let all = Rc::clone(&res_btns);
+            let am = Rc::clone(&active_mode);
+            let asc = Rc::clone(&active_scale);
+            let arot = Rc::clone(&active_rot);
+            let oname = out_name.clone();
+            b.connect_clicked(move |_| {
+                *am.borrow_mut() = target.clone();
+                write_wayfire_output(&oname, &target, &asc.borrow(), &arot.borrow());
+                for (n, btn) in all.borrow().iter() {
+                    if n == &target {
+                        btn.add_css_class("active");
+                    } else {
+                        btn.remove_css_class("active");
+                    }
+                }
+            });
+        }
+        card.append(&res_flow);
+
+        let scale_lbl = Label::new(Some("Scale"));
+        scale_lbl.add_css_class("field-label");
+        scale_lbl.set_halign(Align::Start);
+        card.append(&scale_lbl);
+
+        let scale_row = GtkBox::new(Orientation::Horizontal, 8);
+        let scale_btns: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+        for s in ["1.0", "1.25", "1.5", "2.0"] {
+            let b = Button::with_label(&format!("{s}×"));
+            b.add_css_class("pill-btn");
+            if s == active_scale.borrow().as_str() {
+                b.add_css_class("active");
+            }
+            scale_row.append(&b);
+            scale_btns.borrow_mut().push((s.to_string(), b));
+        }
+        for (s, b) in scale_btns.borrow().iter() {
+            let target = s.clone();
+            let all = Rc::clone(&scale_btns);
+            let am = Rc::clone(&active_mode);
+            let asc = Rc::clone(&active_scale);
+            let arot = Rc::clone(&active_rot);
+            let oname = out_name.clone();
+            b.connect_clicked(move |_| {
+                *asc.borrow_mut() = target.clone();
+                write_wayfire_output(&oname, &am.borrow(), &target, &arot.borrow());
+                for (n, btn) in all.borrow().iter() {
+                    if n == &target {
+                        btn.add_css_class("active");
+                    } else {
+                        btn.remove_css_class("active");
+                    }
+                }
+            });
+        }
+        card.append(&scale_row);
+
+        let rot_lbl = Label::new(Some("Orientation"));
+        rot_lbl.add_css_class("field-label");
+        rot_lbl.set_halign(Align::Start);
+        card.append(&rot_lbl);
+
+        let rot_row = GtkBox::new(Orientation::Horizontal, 8);
+        let rot_btns: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
+        for (val, label) in [
+            ("normal", "Landscape"),
+            ("90", "90°"),
+            ("180", "180°"),
+            ("270", "270°"),
+        ] {
+            let b = Button::with_label(label);
+            b.add_css_class("pill-btn");
+            if val == active_rot.borrow().as_str() {
+                b.add_css_class("active");
+            }
+            rot_row.append(&b);
+            rot_btns.borrow_mut().push((val.to_string(), b));
+        }
+        for (val, b) in rot_btns.borrow().iter() {
+            let target = val.clone();
+            let all = Rc::clone(&rot_btns);
+            let am = Rc::clone(&active_mode);
+            let asc = Rc::clone(&active_scale);
+            let arot = Rc::clone(&active_rot);
+            let oname = out_name.clone();
+            b.connect_clicked(move |_| {
+                *arot.borrow_mut() = target.clone();
+                write_wayfire_output(&oname, &am.borrow(), &asc.borrow(), &target);
+                for (n, btn) in all.borrow().iter() {
+                    if n == &target {
+                        btn.add_css_class("active");
+                    } else {
+                        btn.remove_css_class("active");
+                    }
+                }
+            });
+        }
+        card.append(&rot_row);
+
+        page.append(&card);
+    }
+
+    // Brightness card
+    let bl_card = GtkBox::new(Orientation::Vertical, 8);
+    bl_card.add_css_class("field-card");
+    let bl_hdr = GtkBox::new(Orientation::Horizontal, 8);
+    let bl_k = Label::new(Some("Brightness"));
+    bl_k.add_css_class("section-title");
+    bl_k.set_halign(Align::Start);
+    bl_k.set_hexpand(true);
+    bl_hdr.append(&bl_k);
+
+    if let Some((bl_path, bl_max, bl_pct)) = find_backlight() {
+        let bl_val = Label::new(Some(&format!("{bl_pct}%")));
+        bl_val.add_css_class("field-value");
+        bl_hdr.append(&bl_val);
+        bl_card.append(&bl_hdr);
+
+        let scale = Scale::with_range(Orientation::Horizontal, 1.0, 100.0, 1.0);
+        scale.set_value(bl_pct as f64);
+        scale.set_hexpand(true);
+        let bl_val_c = bl_val.clone();
+        scale.connect_value_changed(move |s| {
+            let pct = s.value().round() as u32;
+            bl_val_c.set_text(&format!("{pct}%"));
+            let raw = ((pct * bl_max + 50) / 100).max(1);
+            let p_str = bl_path.to_string_lossy();
+            let cmd = format!(
+                "echo {raw} | tee '{p_str}/brightness' >/dev/null 2>&1 || echo {raw} | doas tee '{p_str}/brightness' >/dev/null 2>&1"
+            );
+            let _ = Command::new("sh").args(["-c", &cmd]).spawn();
+        });
+        bl_card.append(&scale);
+    } else {
+        let na = Label::new(Some("N/A"));
+        na.add_css_class("field-value");
+        bl_hdr.append(&na);
+        bl_card.append(&bl_hdr);
+        let sub = Label::new(Some("No laptop backlight device detected"));
+        sub.add_css_class("card-sub");
+        sub.set_halign(Align::Start);
+        bl_card.append(&sub);
+    }
+    page.append(&bl_card);
+
+    page
+}
+
 fn build_ui(app: &Application) {
     let provider = Rc::new(CssProvider::new());
     if let Some(display) = gdk::Display::default() {
@@ -313,6 +652,7 @@ fn build_ui(app: &Application) {
     let nav_network = make_nav_button(ICON_NET, "Network");
     let nav_bluetooth = make_nav_button(ICON_BLUETOOTH, "Bluetooth");
     let nav_sound = make_nav_button(ICON_SOUND, "Sound");
+    let nav_display = make_nav_button(ICON_APPEARANCE, "Display");
     let nav_power = make_nav_button(ICON_POWER, "Power");
     let nav_appearance = make_nav_button(ICON_APPEARANCE, "Appearance");
     let nav_about = make_nav_button(ICON_ABOUT, "About PC");
@@ -322,6 +662,7 @@ fn build_ui(app: &Application) {
         &nav_network,
         &nav_bluetooth,
         &nav_sound,
+        &nav_display,
         &nav_power,
         &nav_appearance,
         &nav_about,
@@ -688,6 +1029,10 @@ fn build_ui(app: &Application) {
     });
     stack.add_named(&wrap_scroll(&sound_page), Some("sound"));
 
+    // Display page
+    let display_page = build_display_page();
+    stack.add_named(&wrap_scroll(&display_page), Some("display"));
+
     // Power page
     let power_page = GtkBox::new(Orientation::Vertical, 12);
     power_page.add_css_class("content-pane");
@@ -1021,6 +1366,7 @@ fn build_ui(app: &Application) {
         (nav_network.clone(), "network", "Network"),
         (nav_bluetooth.clone(), "bluetooth", "Bluetooth"),
         (nav_sound.clone(), "sound", "Sound"),
+        (nav_display.clone(), "display", "Display"),
         (nav_power.clone(), "power", "Power"),
         (nav_appearance.clone(), "appearance", "Appearance"),
         (nav_about.clone(), "about", "About PC"),
