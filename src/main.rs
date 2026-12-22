@@ -1275,6 +1275,128 @@ fn make_idle_dropdown(
     dd
 }
 
+fn build_mouse_page() -> GtkBox {
+    let page = GtkBox::new(Orientation::Vertical, 16);
+    page.add_css_class("content-pane");
+    page.set_valign(Align::Start);
+
+    let group = GtkBox::new(Orientation::Vertical, 0);
+    group.add_css_class("settings-group");
+
+    // 1. Pointer speed
+    let (speed_row, _) = make_setting_row("Pointer Speed", "Adjust mouse cursor sensitivity");
+    let speed_box = GtkBox::new(Orientation::Horizontal, 10);
+    speed_box.set_valign(Align::Center);
+    let cur_speed = get_wayfire_input_key("mouse_cursor_speed")
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(0.0)
+        .clamp(-1.0, 1.0);
+    let speed_lbl = Label::new(Some(&format!("{cur_speed:+.2}")));
+    speed_lbl.add_css_class("row-sub");
+    speed_lbl.set_width_chars(5);
+    let speed_scale = Scale::with_range(Orientation::Horizontal, -1.0, 1.0, 0.05);
+    speed_scale.set_value(cur_speed);
+    speed_scale.set_draw_value(false);
+    speed_scale.set_size_request(180, -1);
+    speed_scale.set_valign(Align::Center);
+    {
+        let lbl = speed_lbl.clone();
+        speed_scale.connect_value_changed(move |s| {
+            let v = (s.value() * 20.0).round() / 20.0;
+            lbl.set_text(&format!("{v:+.2}"));
+            set_wayfire_input_key("mouse_cursor_speed", &format!("{v:.2}"));
+        });
+    }
+    speed_box.append(&speed_lbl);
+    speed_box.append(&speed_scale);
+    speed_row.append(&speed_box);
+    group.append(&speed_row);
+    group.append(&make_row_sep());
+
+    // 2. Acceleration profile
+    let (accel_row, _) = make_setting_row("Acceleration", "Adaptive ramps speed; Flat is 1:1 linear");
+    let accel_track = GtkBox::new(Orientation::Horizontal, 2);
+    accel_track.add_css_class("seg-track");
+    accel_track.set_valign(Align::Center);
+    let cur_accel = get_wayfire_input_key("mouse_accel_profile")
+        .unwrap_or_else(|| "default".to_string());
+    let is_flat = cur_accel.eq_ignore_ascii_case("flat");
+    let adapt_btn = Button::with_label("Adaptive");
+    adapt_btn.add_css_class("seg-btn");
+    let flat_btn = Button::with_label("Flat");
+    flat_btn.add_css_class("seg-btn");
+    if is_flat {
+        flat_btn.add_css_class("active");
+    } else {
+        adapt_btn.add_css_class("active");
+    }
+    {
+        let a_c = adapt_btn.clone();
+        let f_c = flat_btn.clone();
+        adapt_btn.connect_clicked(move |_| {
+            set_wayfire_input_key("mouse_accel_profile", "default");
+            a_c.add_css_class("active");
+            f_c.remove_css_class("active");
+        });
+    }
+    {
+        let a_c = adapt_btn.clone();
+        let f_c = flat_btn.clone();
+        flat_btn.connect_clicked(move |_| {
+            set_wayfire_input_key("mouse_accel_profile", "flat");
+            f_c.add_css_class("active");
+            a_c.remove_css_class("active");
+        });
+    }
+    accel_track.append(&adapt_btn);
+    accel_track.append(&flat_btn);
+    accel_row.append(&accel_track);
+    group.append(&accel_row);
+    group.append(&make_row_sep());
+
+    // 3. Natural scrolling
+    let (nat_row, _) = make_setting_row("Natural Scrolling", "Reverse vertical mouse wheel direction");
+    let nat_track = GtkBox::new(Orientation::Horizontal, 2);
+    nat_track.add_css_class("seg-track");
+    nat_track.set_valign(Align::Center);
+    let nat_on = get_wayfire_input_key("mouse_natural_scroll")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let nat_off_btn = Button::with_label("Off");
+    nat_off_btn.add_css_class("seg-btn");
+    let nat_on_btn = Button::with_label("On");
+    nat_on_btn.add_css_class("seg-btn");
+    if nat_on {
+        nat_on_btn.add_css_class("active");
+    } else {
+        nat_off_btn.add_css_class("active");
+    }
+    {
+        let on_c = nat_on_btn.clone();
+        let off_c = nat_off_btn.clone();
+        nat_off_btn.connect_clicked(move |_| {
+            set_wayfire_input_key("mouse_natural_scroll", "false");
+            off_c.add_css_class("active");
+            on_c.remove_css_class("active");
+        });
+    }
+    {
+        let on_c = nat_on_btn.clone();
+        let off_c = nat_off_btn.clone();
+        nat_on_btn.connect_clicked(move |_| {
+            set_wayfire_input_key("mouse_natural_scroll", "true");
+            on_c.add_css_class("active");
+            off_c.remove_css_class("active");
+        });
+    }
+    nat_track.append(&nat_off_btn);
+    nat_track.append(&nat_on_btn);
+    nat_row.append(&nat_track);
+    group.append(&nat_row);
+
+    page.append(&group);
+    page
+}
+
 fn build_power_page() -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 16);
     page.add_css_class("content-pane");
@@ -1428,6 +1550,7 @@ fn build_ui(app: &Application) {
     let nav_sound = make_nav_button(ICON_SOUND, "Sound");
     let nav_display = make_nav_button(ICON_APPEARANCE, "Display");
     let nav_keyboard = make_nav_button(ICON_ABOUT, "Keyboard");
+    let nav_mouse = make_nav_button(ICON_ABOUT, "Mouse");
     let nav_datetime = make_nav_button(ICON_ABOUT, "Date & Time");
     let nav_power = make_nav_button(ICON_POWER, "Power");
     let nav_appearance = make_nav_button(ICON_APPEARANCE, "Appearance");
@@ -1440,6 +1563,7 @@ fn build_ui(app: &Application) {
         &nav_sound,
         &nav_display,
         &nav_keyboard,
+        &nav_mouse,
         &nav_datetime,
         &nav_power,
         &nav_appearance,
@@ -1815,6 +1939,10 @@ fn build_ui(app: &Application) {
     let keyboard_page = build_keyboard_page();
     stack.add_named(&wrap_scroll(&keyboard_page), Some("keyboard"));
 
+    // Mouse page
+    let mouse_page = build_mouse_page();
+    stack.add_named(&wrap_scroll(&mouse_page), Some("mouse"));
+
     // Date & Time page
     let datetime_page = build_datetime_page();
     stack.add_named(&wrap_scroll(&datetime_page), Some("datetime"));
@@ -2126,6 +2254,7 @@ fn build_ui(app: &Application) {
         (nav_sound.clone(), "sound", "Sound"),
         (nav_display.clone(), "display", "Display"),
         (nav_keyboard.clone(), "keyboard", "Keyboard"),
+        (nav_mouse.clone(), "mouse", "Mouse"),
         (nav_datetime.clone(), "datetime", "Date & Time"),
         (nav_power.clone(), "power", "Power"),
         (nav_appearance.clone(), "appearance", "Appearance"),
