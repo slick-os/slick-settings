@@ -386,19 +386,38 @@ fn find_backlight() -> Option<(PathBuf, u32, u32)> {
     None
 }
 
+fn make_setting_row(title: &str, subtitle: &str) -> (GtkBox, GtkBox) {
+    let row = GtkBox::new(Orientation::Horizontal, 16);
+    row.add_css_class("settings-row");
+    row.set_valign(Align::Center);
+
+    let left = GtkBox::new(Orientation::Vertical, 2);
+    left.set_hexpand(true);
+    left.set_valign(Align::Center);
+    let t = Label::new(Some(title));
+    t.add_css_class("row-title");
+    t.set_halign(Align::Start);
+    let s = Label::new(Some(subtitle));
+    s.add_css_class("row-sub");
+    s.set_halign(Align::Start);
+    left.append(&t);
+    left.append(&s);
+
+    row.append(&left);
+    (row, left)
+}
+
+fn make_row_sep() -> gtk4::Separator {
+    let sep = gtk4::Separator::new(Orientation::Horizontal);
+    sep.add_css_class("settings-sep");
+    sep
+}
+
 fn build_display_page() -> GtkBox {
-    let page = GtkBox::new(Orientation::Vertical, 14);
+    let page = GtkBox::new(Orientation::Vertical, 16);
     page.add_css_class("content-pane");
 
     for (out_name, modes) in read_drm_outputs() {
-        let card = GtkBox::new(Orientation::Vertical, 12);
-        card.add_css_class("field-card");
-
-        let title = Label::new(Some(&format!("Display ({out_name})")));
-        title.add_css_class("section-title");
-        title.set_halign(Align::Start);
-        card.append(&title);
-
         let (cur_mode, cur_scale, cur_rot) = read_wayfire_output(&out_name);
         let active_mode = Rc::new(RefCell::new(if cur_mode.is_empty() {
             modes.first().cloned().unwrap_or_default()
@@ -408,62 +427,90 @@ fn build_display_page() -> GtkBox {
         let active_scale = Rc::new(RefCell::new(cur_scale));
         let active_rot = Rc::new(RefCell::new(cur_rot));
 
-        let res_lbl = Label::new(Some("Resolution"));
-        res_lbl.add_css_class("field-label");
-        res_lbl.set_halign(Align::Start);
-        card.append(&res_lbl);
+        // Centered monitor mockup preview (macOS style)
+        let mockup_wrap = GtkBox::new(Orientation::Vertical, 0);
+        mockup_wrap.add_css_class("display-mockup-wrap");
+        mockup_wrap.set_halign(Align::Center);
 
-        let res_flow = FlowBox::new();
-        res_flow.set_selection_mode(SelectionMode::None);
-        res_flow.set_row_spacing(8);
-        res_flow.set_column_spacing(8);
-        res_flow.set_min_children_per_line(2);
-        res_flow.set_max_children_per_line(4);
-        let res_btns: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
-        for m in &modes {
-            let b = Button::with_label(m);
-            b.add_css_class("pill-btn");
-            if m == &*active_mode.borrow() {
-                b.add_css_class("active");
-            }
-            res_flow.insert(&b, -1);
-            res_btns.borrow_mut().push((m.clone(), b));
+        let mockup = GtkBox::new(Orientation::Vertical, 4);
+        mockup.add_css_class("display-mockup");
+        mockup.set_valign(Align::Center);
+        mockup.set_halign(Align::Center);
+        let inner = GtkBox::new(Orientation::Vertical, 4);
+        inner.set_valign(Align::Center);
+        inner.set_vexpand(true);
+        inner.set_halign(Align::Center);
+        let m_name = Label::new(Some(&out_name));
+        m_name.add_css_class("display-mockup-name");
+        let m_meta = Label::new(Some(&format!(
+            "{}  •  {}×",
+            active_mode.borrow(),
+            active_scale.borrow()
+        )));
+        m_meta.add_css_class("display-mockup-meta");
+        inner.append(&m_name);
+        inner.append(&m_meta);
+        mockup.append(&inner);
+
+        let neck = GtkBox::new(Orientation::Horizontal, 0);
+        neck.add_css_class("display-stand-neck");
+        neck.set_halign(Align::Center);
+        let base = GtkBox::new(Orientation::Horizontal, 0);
+        base.add_css_class("display-stand-base");
+        base.set_halign(Align::Center);
+
+        mockup_wrap.append(&mockup);
+        mockup_wrap.append(&neck);
+        mockup_wrap.append(&base);
+        page.append(&mockup_wrap);
+
+        // Grouped settings card
+        let group = GtkBox::new(Orientation::Vertical, 0);
+        group.add_css_class("settings-group");
+
+        // 1. Resolution row (compact DropDown)
+        let (res_row, _) = make_setting_row("Resolution", "Choose display output mode");
+        let mode_refs: Vec<&str> = modes.iter().map(|s| s.as_str()).collect();
+        let str_list = gtk4::StringList::new(&mode_refs);
+        let dropdown = gtk4::DropDown::new(Some(str_list), gtk4::Expression::NONE);
+        dropdown.add_css_class("display-dropdown");
+        dropdown.set_valign(Align::Center);
+        if let Some(pos) = modes.iter().position(|m| m == &*active_mode.borrow()) {
+            dropdown.set_selected(pos as u32);
         }
-        for (m, b) in res_btns.borrow().iter() {
-            let target = m.clone();
-            let all = Rc::clone(&res_btns);
+        {
+            let modes_c = modes.clone();
             let am = Rc::clone(&active_mode);
             let asc = Rc::clone(&active_scale);
             let arot = Rc::clone(&active_rot);
             let oname = out_name.clone();
-            b.connect_clicked(move |_| {
-                *am.borrow_mut() = target.clone();
-                write_wayfire_output(&oname, &target, &asc.borrow(), &arot.borrow());
-                for (n, btn) in all.borrow().iter() {
-                    if n == &target {
-                        btn.add_css_class("active");
-                    } else {
-                        btn.remove_css_class("active");
-                    }
+            let meta_c = m_meta.clone();
+            dropdown.connect_selected_notify(move |dd| {
+                let idx = dd.selected() as usize;
+                if let Some(m) = modes_c.get(idx) {
+                    *am.borrow_mut() = m.clone();
+                    write_wayfire_output(&oname, m, &asc.borrow(), &arot.borrow());
+                    meta_c.set_text(&format!("{m}  •  {}×", asc.borrow()));
                 }
             });
         }
-        card.append(&res_flow);
+        res_row.append(&dropdown);
+        group.append(&res_row);
+        group.append(&make_row_sep());
 
-        let scale_lbl = Label::new(Some("Scale"));
-        scale_lbl.add_css_class("field-label");
-        scale_lbl.set_halign(Align::Start);
-        card.append(&scale_lbl);
-
-        let scale_row = GtkBox::new(Orientation::Horizontal, 8);
+        // 2. Scale row (segmented control)
+        let (scale_row, _) = make_setting_row("Scale", "Adjust text and interface size");
+        let scale_track = GtkBox::new(Orientation::Horizontal, 2);
+        scale_track.add_css_class("seg-track");
+        scale_track.set_valign(Align::Center);
         let scale_btns: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
         for s in ["1.0", "1.25", "1.5", "2.0"] {
             let b = Button::with_label(&format!("{s}×"));
-            b.add_css_class("pill-btn");
+            b.add_css_class("seg-btn");
             if s == active_scale.borrow().as_str() {
                 b.add_css_class("active");
             }
-            scale_row.append(&b);
+            scale_track.append(&b);
             scale_btns.borrow_mut().push((s.to_string(), b));
         }
         for (s, b) in scale_btns.borrow().iter() {
@@ -473,9 +520,11 @@ fn build_display_page() -> GtkBox {
             let asc = Rc::clone(&active_scale);
             let arot = Rc::clone(&active_rot);
             let oname = out_name.clone();
+            let meta_c = m_meta.clone();
             b.connect_clicked(move |_| {
                 *asc.borrow_mut() = target.clone();
                 write_wayfire_output(&oname, &am.borrow(), &target, &arot.borrow());
+                meta_c.set_text(&format!("{}  •  {target}×", am.borrow()));
                 for (n, btn) in all.borrow().iter() {
                     if n == &target {
                         btn.add_css_class("active");
@@ -485,27 +534,28 @@ fn build_display_page() -> GtkBox {
                 }
             });
         }
-        card.append(&scale_row);
+        scale_row.append(&scale_track);
+        group.append(&scale_row);
+        group.append(&make_row_sep());
 
-        let rot_lbl = Label::new(Some("Orientation"));
-        rot_lbl.add_css_class("field-label");
-        rot_lbl.set_halign(Align::Start);
-        card.append(&rot_lbl);
-
-        let rot_row = GtkBox::new(Orientation::Horizontal, 8);
+        // 3. Orientation row (segmented control)
+        let (rot_row, _) = make_setting_row("Orientation", "Rotate the display output");
+        let rot_track = GtkBox::new(Orientation::Horizontal, 2);
+        rot_track.add_css_class("seg-track");
+        rot_track.set_valign(Align::Center);
         let rot_btns: Rc<RefCell<Vec<(String, Button)>>> = Rc::new(RefCell::new(Vec::new()));
         for (val, label) in [
-            ("normal", "Landscape"),
+            ("normal", "Standard"),
             ("90", "90°"),
             ("180", "180°"),
             ("270", "270°"),
         ] {
             let b = Button::with_label(label);
-            b.add_css_class("pill-btn");
+            b.add_css_class("seg-btn");
             if val == active_rot.borrow().as_str() {
                 b.add_css_class("active");
             }
-            rot_row.append(&b);
+            rot_track.append(&b);
             rot_btns.borrow_mut().push((val.to_string(), b));
         }
         for (val, b) in rot_btns.borrow().iter() {
@@ -527,30 +577,26 @@ fn build_display_page() -> GtkBox {
                 }
             });
         }
-        card.append(&rot_row);
+        rot_row.append(&rot_track);
+        group.append(&rot_row);
 
-        page.append(&card);
+        page.append(&group);
     }
 
-    // Brightness card
-    let bl_card = GtkBox::new(Orientation::Vertical, 8);
-    bl_card.add_css_class("field-card");
-    let bl_hdr = GtkBox::new(Orientation::Horizontal, 8);
-    let bl_k = Label::new(Some("Brightness"));
-    bl_k.add_css_class("section-title");
-    bl_k.set_halign(Align::Start);
-    bl_k.set_hexpand(true);
-    bl_hdr.append(&bl_k);
-
+    // Brightness card (matching clean row layout)
+    let bl_group = GtkBox::new(Orientation::Vertical, 0);
+    bl_group.add_css_class("settings-group");
     if let Some((bl_path, bl_max, bl_pct)) = find_backlight() {
-        let bl_val = Label::new(Some(&format!("{bl_pct}%")));
-        bl_val.add_css_class("field-value");
-        bl_hdr.append(&bl_val);
-        bl_card.append(&bl_hdr);
-
+        let (bl_row, _) = make_setting_row("Brightness", "Adjust built-in display backlight");
+        let ctrl = GtkBox::new(Orientation::Horizontal, 10);
+        ctrl.set_valign(Align::Center);
         let scale = Scale::with_range(Orientation::Horizontal, 1.0, 100.0, 1.0);
+        scale.add_css_class("slick-scale");
+        scale.set_size_request(180, -1);
         scale.set_value(bl_pct as f64);
-        scale.set_hexpand(true);
+        let bl_val = Label::new(Some(&format!("{bl_pct}%")));
+        bl_val.add_css_class("row-sub");
+        bl_val.set_width_chars(4);
         let bl_val_c = bl_val.clone();
         scale.connect_value_changed(move |s| {
             let pct = s.value().round() as u32;
@@ -562,18 +608,19 @@ fn build_display_page() -> GtkBox {
             );
             let _ = Command::new("sh").args(["-c", &cmd]).spawn();
         });
-        bl_card.append(&scale);
+        ctrl.append(&scale);
+        ctrl.append(&bl_val);
+        bl_row.append(&ctrl);
+        bl_group.append(&bl_row);
     } else {
+        let (bl_row, _) = make_setting_row("Brightness", "No laptop backlight device detected");
         let na = Label::new(Some("N/A"));
-        na.add_css_class("field-value");
-        bl_hdr.append(&na);
-        bl_card.append(&bl_hdr);
-        let sub = Label::new(Some("No laptop backlight device detected"));
-        sub.add_css_class("card-sub");
-        sub.set_halign(Align::Start);
-        bl_card.append(&sub);
+        na.add_css_class("row-sub");
+        na.set_valign(Align::Center);
+        bl_row.append(&na);
+        bl_group.append(&bl_row);
     }
-    page.append(&bl_card);
+    page.append(&bl_group);
 
     page
 }
