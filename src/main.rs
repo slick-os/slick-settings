@@ -1541,6 +1541,348 @@ fn build_touchpad_page() -> GtkBox {
     page
 }
 
+fn current_username() -> String {
+    if let Ok(u) = std::env::var("USER") {
+        if !u.trim().is_empty() {
+            return u.trim().to_string();
+        }
+    }
+    Command::new("id")
+        .arg("-un")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "slick".to_string())
+}
+
+fn list_human_users() -> Vec<(String, u32, String, String)> {
+    let mut users = Vec::new();
+    let Ok(txt) = fs::read_to_string("/etc/passwd") else {
+        return users;
+    };
+    for line in txt.lines() {
+        let parts: Vec<&str> = line.split(':').collect();
+        if parts.len() < 7 {
+            continue;
+        }
+        let Ok(uid) = parts[2].parse::<u32>() else {
+            continue;
+        };
+        if (1000..65534).contains(&uid) {
+            users.push((
+                parts[0].to_string(),
+                uid,
+                parts[5].to_string(),
+                parts[6].to_string(),
+            ));
+        }
+    }
+    users
+}
+
+fn set_user_password(user: &str, password: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new("doas")
+        .arg("chpasswd")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to run doas chpasswd: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let line = format!("{user}:{password}\n");
+        stdin
+            .write_all(line.as_bytes())
+            .map_err(|e| format!("Failed to write password: {e}"))?;
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting for chpasswd: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            "Could not update password".to_string()
+        } else {
+            err
+        })
+    }
+}
+
+fn is_valid_username(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_lowercase() || first == '_') {
+        return false;
+    }
+    name.len() <= 32
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
+fn populate_users_list(list_box: &GtkBox, cur_user: &str, status_lbl: &Label) {
+    while let Some(child) = list_box.first_child() {
+        list_box.remove(&child);
+    }
+    let users = list_human_users();
+    for (idx, (uname, uid, home, shell)) in users.iter().enumerate() {
+        if idx > 0 {
+            list_box.append(&make_row_sep());
+        }
+        let subtitle = if uname == cur_user {
+            format!("Current user  •  UID {uid}  •  {home}")
+        } else {
+            format!("UID {uid}  •  {home}  •  {shell}")
+        };
+        let (row, _) = make_setting_row(uname, &subtitle);
+        if uname == cur_user {
+            let badge = Label::new(Some("You"));
+            badge.add_css_class("row-sub");
+            badge.set_valign(Align::Center);
+            row.append(&badge);
+        } else {
+            let del_btn = Button::with_label("Remove");
+            del_btn.add_css_class("danger-pill-btn");
+            del_btn.set_valign(Align::Center);
+            let target = uname.clone();
+            let lb_c = list_box.clone();
+            let cu_c = cur_user.to_string();
+            let st_c = status_lbl.clone();
+            del_btn.connect_clicked(move |_| {
+                let res = Command::new("doas")
+                    .args(["userdel", "-r", &target])
+                    .output();
+                match res {
+                    Ok(o) if o.status.success() => {
+                        st_c.set_text(&format!("Removed user '{target}'"));
+                        populate_users_list(&lb_c, &cu_c, &st_c);
+                    }
+                    Ok(o) => {
+                        let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                        st_c.set_text(&format!("Remove failed: {err}"));
+                    }
+                    Err(e) => st_c.set_text(&format!("Remove failed: {e}")),
+                }
+            });
+            row.append(&del_btn);
+        }
+        list_box.append(&row);
+    }
+}
+
+fn build_users_page() -> GtkBox {
+    let page = GtkBox::new(Orientation::Vertical, 16);
+    page.add_css_class("content-pane");
+    page.set_valign(Align::Start);
+
+    let cur_user = current_username();
+
+    let status_lbl = Label::new(Some(""));
+    status_lbl.add_css_class("row-sub");
+    status_lbl.set_halign(Align::Start);
+    status_lbl.set_visible(false);
+
+    // 1. Change Password card
+    let pw_group = GtkBox::new(Orientation::Vertical, 0);
+    pw_group.add_css_class("settings-group");
+    let pw_inner = GtkBox::new(Orientation::Vertical, 10);
+    pw_inner.set_margin_top(14);
+    pw_inner.set_margin_bottom(14);
+    pw_inner.set_margin_start(16);
+    pw_inner.set_margin_end(16);
+
+    let pw_title = Label::new(Some(&format!("Change Password ({cur_user})")));
+    pw_title.add_css_class("row-title");
+    pw_title.set_halign(Align::Start);
+    pw_inner.append(&pw_title);
+
+    let pw_row = GtkBox::new(Orientation::Horizontal, 8);
+    let new_pw = Entry::new();
+    new_pw.set_placeholder_text(Some("New password"));
+    new_pw.set_visibility(false);
+    new_pw.set_hexpand(true);
+    new_pw.add_css_class("field-entry");
+
+    let confirm_pw = Entry::new();
+    confirm_pw.set_placeholder_text(Some("Confirm password"));
+    confirm_pw.set_visibility(false);
+    confirm_pw.set_hexpand(true);
+    confirm_pw.add_css_class("field-entry");
+
+    let pw_btn = Button::with_label("Update");
+    pw_btn.add_css_class("pill-btn");
+    pw_btn.set_valign(Align::Center);
+
+    pw_row.append(&new_pw);
+    pw_row.append(&confirm_pw);
+    pw_row.append(&pw_btn);
+    pw_inner.append(&pw_row);
+    pw_group.append(&pw_inner);
+    page.append(&pw_group);
+
+    {
+        let np = new_pw.clone();
+        let cp = confirm_pw.clone();
+        let st = status_lbl.clone();
+        let cu = cur_user.clone();
+        pw_btn.connect_clicked(move |_| {
+            let p1 = np.text().to_string();
+            let p2 = cp.text().to_string();
+            st.set_visible(true);
+            if p1.is_empty() {
+                st.set_text("Password cannot be empty");
+                return;
+            }
+            if p1 != p2 {
+                st.set_text("Passwords do not match");
+                return;
+            }
+            match set_user_password(&cu, &p1) {
+                Ok(()) => {
+                    np.set_text("");
+                    cp.set_text("");
+                    st.set_text(&format!("Password updated for '{cu}'"));
+                }
+                Err(e) => st.set_text(&format!("Error: {e}")),
+            }
+        });
+    }
+
+    // 2. Existing users list
+    let list_group = GtkBox::new(Orientation::Vertical, 0);
+    list_group.add_css_class("settings-group");
+    populate_users_list(&list_group, &cur_user, &status_lbl);
+    page.append(&list_group);
+
+    // 3. Add User card
+    let add_group = GtkBox::new(Orientation::Vertical, 0);
+    add_group.add_css_class("settings-group");
+    let add_inner = GtkBox::new(Orientation::Vertical, 10);
+    add_inner.set_margin_top(14);
+    add_inner.set_margin_bottom(14);
+    add_inner.set_margin_start(16);
+    add_inner.set_margin_end(16);
+
+    let add_hdr = GtkBox::new(Orientation::Horizontal, 10);
+    let add_title = Label::new(Some("Add User"));
+    add_title.add_css_class("row-title");
+    add_title.set_hexpand(true);
+    add_title.set_halign(Align::Start);
+
+    let is_admin = Rc::new(std::cell::Cell::new(false));
+    let role_track = GtkBox::new(Orientation::Horizontal, 2);
+    role_track.add_css_class("seg-track");
+    let std_btn = Button::with_label("Standard");
+    std_btn.add_css_class("seg-btn");
+    std_btn.add_css_class("active");
+    let adm_btn = Button::with_label("Admin");
+    adm_btn.add_css_class("seg-btn");
+    {
+        let ia = Rc::clone(&is_admin);
+        let sb = std_btn.clone();
+        let ab = adm_btn.clone();
+        std_btn.connect_clicked(move |_| {
+            ia.set(false);
+            sb.add_css_class("active");
+            ab.remove_css_class("active");
+        });
+    }
+    {
+        let ia = Rc::clone(&is_admin);
+        let sb = std_btn.clone();
+        let ab = adm_btn.clone();
+        adm_btn.connect_clicked(move |_| {
+            ia.set(true);
+            ab.add_css_class("active");
+            sb.remove_css_class("active");
+        });
+    }
+    role_track.append(&std_btn);
+    role_track.append(&adm_btn);
+    add_hdr.append(&add_title);
+    add_hdr.append(&role_track);
+    add_inner.append(&add_hdr);
+
+    let add_row = GtkBox::new(Orientation::Horizontal, 8);
+    let uname_entry = Entry::new();
+    uname_entry.set_placeholder_text(Some("Username (e.g. alex)"));
+    uname_entry.set_hexpand(true);
+    uname_entry.add_css_class("field-entry");
+
+    let upw_entry = Entry::new();
+    upw_entry.set_placeholder_text(Some("Password"));
+    upw_entry.set_visibility(false);
+    upw_entry.set_hexpand(true);
+    upw_entry.add_css_class("field-entry");
+
+    let add_btn = Button::with_label("Add");
+    add_btn.add_css_class("pill-btn");
+    add_btn.set_valign(Align::Center);
+
+    add_row.append(&uname_entry);
+    add_row.append(&upw_entry);
+    add_row.append(&add_btn);
+    add_inner.append(&add_row);
+    add_group.append(&add_inner);
+    page.append(&add_group);
+
+    {
+        let ue = uname_entry.clone();
+        let pe = upw_entry.clone();
+        let ia = Rc::clone(&is_admin);
+        let st = status_lbl.clone();
+        let lb = list_group.clone();
+        let cu = cur_user.clone();
+        add_btn.connect_clicked(move |_| {
+            let uname = ue.text().trim().to_string();
+            let pw = pe.text().to_string();
+            st.set_visible(true);
+            if !is_valid_username(&uname) {
+                st.set_text("Invalid username (lowercase letters, digits, '_' or '-')");
+                return;
+            }
+            if pw.is_empty() {
+                st.set_text("Password cannot be empty");
+                return;
+            }
+            let mut args = vec!["useradd", "-m", "-s", "/bin/bash"];
+            if ia.get() {
+                args.push("-G");
+                args.push("wheel");
+            }
+            args.push(&uname);
+            let res = Command::new("doas").args(&args).output();
+            match res {
+                Ok(o) if o.status.success() => match set_user_password(&uname, &pw) {
+                    Ok(()) => {
+                        ue.set_text("");
+                        pe.set_text("");
+                        st.set_text(&format!("Added user '{uname}'"));
+                        populate_users_list(&lb, &cu, &st);
+                    }
+                    Err(e) => {
+                        st.set_text(&format!("User created, but password failed: {e}"));
+                        populate_users_list(&lb, &cu, &st);
+                    }
+                },
+                Ok(o) => {
+                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    st.set_text(&format!("Could not add user: {err}"));
+                }
+                Err(e) => st.set_text(&format!("Could not add user: {e}")),
+            }
+        });
+    }
+
+    page.append(&status_lbl);
+    page
+}
+
 fn build_power_page() -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 16);
     page.add_css_class("content-pane");
@@ -1696,6 +2038,7 @@ fn build_ui(app: &Application) {
     let nav_keyboard = make_nav_button(ICON_ABOUT, "Keyboard");
     let nav_mouse = make_nav_button(ICON_ABOUT, "Mouse");
     let nav_touchpad = make_nav_button(ICON_ABOUT, "Touchpad");
+    let nav_users = make_nav_button(ICON_ABOUT, "Users");
     let nav_datetime = make_nav_button(ICON_ABOUT, "Date & Time");
     let nav_power = make_nav_button(ICON_POWER, "Power");
     let nav_appearance = make_nav_button(ICON_APPEARANCE, "Appearance");
@@ -1710,6 +2053,7 @@ fn build_ui(app: &Application) {
         &nav_keyboard,
         &nav_mouse,
         &nav_touchpad,
+        &nav_users,
         &nav_datetime,
         &nav_power,
         &nav_appearance,
@@ -2093,6 +2437,10 @@ fn build_ui(app: &Application) {
     let touchpad_page = build_touchpad_page();
     stack.add_named(&wrap_scroll(&touchpad_page), Some("touchpad"));
 
+    // Users page
+    let users_page = build_users_page();
+    stack.add_named(&wrap_scroll(&users_page), Some("users"));
+
     // Date & Time page
     let datetime_page = build_datetime_page();
     stack.add_named(&wrap_scroll(&datetime_page), Some("datetime"));
@@ -2406,6 +2754,7 @@ fn build_ui(app: &Application) {
         (nav_keyboard.clone(), "keyboard", "Keyboard"),
         (nav_mouse.clone(), "mouse", "Mouse"),
         (nav_touchpad.clone(), "touchpad", "Touchpad"),
+        (nav_users.clone(), "users", "Users"),
         (nav_datetime.clone(), "datetime", "Date & Time"),
         (nav_power.clone(), "power", "Power"),
         (nav_appearance.clone(), "appearance", "Appearance"),
