@@ -1629,48 +1629,46 @@ fn populate_users_list(list_box: &GtkBox, cur_user: &str, status_lbl: &Label) {
     while let Some(child) = list_box.first_child() {
         list_box.remove(&child);
     }
-    let users = list_human_users();
-    for (idx, (uname, uid, home, shell)) in users.iter().enumerate() {
+    let others: Vec<_> = list_human_users()
+        .into_iter()
+        .filter(|(u, _, _, _)| u != cur_user)
+        .collect();
+    if others.is_empty() {
+        let (row, _) = make_setting_row("Other Accounts", "No other local accounts yet");
+        list_box.append(&row);
+        return;
+    }
+    for (idx, (uname, uid, home, shell)) in others.iter().enumerate() {
         if idx > 0 {
             list_box.append(&make_row_sep());
         }
-        let subtitle = if uname == cur_user {
-            format!("Current user  •  UID {uid}  •  {home}")
-        } else {
-            format!("UID {uid}  •  {home}  •  {shell}")
-        };
+        let subtitle = format!("UID {uid}  •  {home}  •  {shell}");
         let (row, _) = make_setting_row(uname, &subtitle);
-        if uname == cur_user {
-            let badge = Label::new(Some("You"));
-            badge.add_css_class("row-sub");
-            badge.set_valign(Align::Center);
-            row.append(&badge);
-        } else {
-            let del_btn = Button::with_label("Remove");
-            del_btn.add_css_class("danger-pill-btn");
-            del_btn.set_valign(Align::Center);
-            let target = uname.clone();
-            let lb_c = list_box.clone();
-            let cu_c = cur_user.to_string();
-            let st_c = status_lbl.clone();
-            del_btn.connect_clicked(move |_| {
-                let res = Command::new("doas")
-                    .args(["userdel", "-r", &target])
-                    .output();
-                match res {
-                    Ok(o) if o.status.success() => {
-                        st_c.set_text(&format!("Removed user '{target}'"));
-                        populate_users_list(&lb_c, &cu_c, &st_c);
-                    }
-                    Ok(o) => {
-                        let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                        st_c.set_text(&format!("Remove failed: {err}"));
-                    }
-                    Err(e) => st_c.set_text(&format!("Remove failed: {e}")),
+        let del_btn = Button::with_label("Remove");
+        del_btn.add_css_class("danger-pill-btn");
+        del_btn.set_valign(Align::Center);
+        let target = uname.clone();
+        let lb_c = list_box.clone();
+        let cu_c = cur_user.to_string();
+        let st_c = status_lbl.clone();
+        del_btn.connect_clicked(move |_| {
+            let res = Command::new("doas")
+                .args(["userdel", "-r", &target])
+                .output();
+            st_c.set_visible(true);
+            match res {
+                Ok(o) if o.status.success() => {
+                    st_c.set_text(&format!("Removed user '{target}'"));
+                    populate_users_list(&lb_c, &cu_c, &st_c);
                 }
-            });
-            row.append(&del_btn);
-        }
+                Ok(o) => {
+                    let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    st_c.set_text(&format!("Remove failed: {err}"));
+                }
+                Err(e) => st_c.set_text(&format!("Remove failed: {e}")),
+            }
+        });
+        row.append(&del_btn);
         list_box.append(&row);
     }
 }
@@ -1681,48 +1679,94 @@ fn build_users_page() -> GtkBox {
     page.set_valign(Align::Start);
 
     let cur_user = current_username();
+    let cur_info = list_human_users()
+        .into_iter()
+        .find(|(u, _, _, _)| u == &cur_user);
 
     let status_lbl = Label::new(Some(""));
     status_lbl.add_css_class("row-sub");
     status_lbl.set_halign(Align::Start);
     status_lbl.set_visible(false);
 
-    // 1. Change Password card
+    // 1. Profile header card (avatar + user details)
+    let profile_card = GtkBox::new(Orientation::Horizontal, 14);
+    profile_card.add_css_class("settings-group");
+    profile_card.set_margin_bottom(0);
+    let prof_inner = GtkBox::new(Orientation::Horizontal, 14);
+    prof_inner.set_margin_top(16);
+    prof_inner.set_margin_bottom(16);
+    prof_inner.set_margin_start(18);
+    prof_inner.set_margin_end(18);
+    prof_inner.set_hexpand(true);
+
+    let initial = cur_user
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase().to_string())
+        .unwrap_or_else(|| "U".to_string());
+    let avatar = Label::new(Some(&initial));
+    avatar.add_css_class("user-avatar");
+    avatar.set_halign(Align::Center);
+    avatar.set_valign(Align::Center);
+
+    let prof_txt = GtkBox::new(Orientation::Vertical, 3);
+    prof_txt.set_hexpand(true);
+    prof_txt.set_valign(Align::Center);
+    let prof_name = Label::new(Some(&cur_user));
+    prof_name.add_css_class("row-title");
+    prof_name.set_halign(Align::Start);
+    let sub_text = match cur_info {
+        Some((_, uid, home, _)) => format!("UID {uid}  •  {home}"),
+        None => "Active session".to_string(),
+    };
+    let prof_sub = Label::new(Some(&sub_text));
+    prof_sub.add_css_class("row-sub");
+    prof_sub.set_halign(Align::Start);
+    prof_txt.append(&prof_name);
+    prof_txt.append(&prof_sub);
+
+    let you_badge = Label::new(Some("Current User"));
+    you_badge.add_css_class("user-badge");
+    you_badge.set_valign(Align::Center);
+
+    prof_inner.append(&avatar);
+    prof_inner.append(&prof_txt);
+    prof_inner.append(&you_badge);
+    profile_card.append(&prof_inner);
+    page.append(&profile_card);
+
+    // 2. Change Password card (clean grouped rows)
     let pw_group = GtkBox::new(Orientation::Vertical, 0);
     pw_group.add_css_class("settings-group");
-    let pw_inner = GtkBox::new(Orientation::Vertical, 10);
-    pw_inner.set_margin_top(14);
-    pw_inner.set_margin_bottom(14);
-    pw_inner.set_margin_start(16);
-    pw_inner.set_margin_end(16);
 
-    let pw_title = Label::new(Some(&format!("Change Password ({cur_user})")));
-    pw_title.add_css_class("row-title");
-    pw_title.set_halign(Align::Start);
-    pw_inner.append(&pw_title);
-
-    let pw_row = GtkBox::new(Orientation::Horizontal, 8);
+    let (pw1_row, _) = make_setting_row("New Password", "Password for your current account");
     let new_pw = Entry::new();
-    new_pw.set_placeholder_text(Some("New password"));
+    new_pw.set_placeholder_text(Some("Enter new password"));
     new_pw.set_visibility(false);
-    new_pw.set_hexpand(true);
-    new_pw.add_css_class("field-entry");
+    new_pw.set_size_request(240, -1);
+    new_pw.set_valign(Align::Center);
+    new_pw.add_css_class("glass-entry");
+    pw1_row.append(&new_pw);
+    pw_group.append(&pw1_row);
+    pw_group.append(&make_row_sep());
 
+    let (pw2_row, _) = make_setting_row("Confirm Password", "Re-enter to confirm");
     let confirm_pw = Entry::new();
-    confirm_pw.set_placeholder_text(Some("Confirm password"));
+    confirm_pw.set_placeholder_text(Some("Confirm new password"));
     confirm_pw.set_visibility(false);
-    confirm_pw.set_hexpand(true);
-    confirm_pw.add_css_class("field-entry");
+    confirm_pw.set_size_request(240, -1);
+    confirm_pw.set_valign(Align::Center);
+    confirm_pw.add_css_class("glass-entry");
+    pw2_row.append(&confirm_pw);
+    pw_group.append(&pw2_row);
+    pw_group.append(&make_row_sep());
 
-    let pw_btn = Button::with_label("Update");
+    let (pw_act_row, _) = make_setting_row("Update Password", "Apply immediately via chpasswd");
+    let pw_btn = Button::with_label("Update Password");
     pw_btn.add_css_class("pill-btn");
     pw_btn.set_valign(Align::Center);
-
-    pw_row.append(&new_pw);
-    pw_row.append(&confirm_pw);
-    pw_row.append(&pw_btn);
-    pw_inner.append(&pw_row);
-    pw_group.append(&pw_inner);
+    pw_act_row.append(&pw_btn);
+    pw_group.append(&pw_act_row);
     page.append(&pw_group);
 
     {
@@ -1753,30 +1797,42 @@ fn build_users_page() -> GtkBox {
         });
     }
 
-    // 2. Existing users list
+    // 3. Other Accounts list
     let list_group = GtkBox::new(Orientation::Vertical, 0);
     list_group.add_css_class("settings-group");
     populate_users_list(&list_group, &cur_user, &status_lbl);
     page.append(&list_group);
 
-    // 3. Add User card
+    // 4. Add User card (clean grouped rows)
     let add_group = GtkBox::new(Orientation::Vertical, 0);
     add_group.add_css_class("settings-group");
-    let add_inner = GtkBox::new(Orientation::Vertical, 10);
-    add_inner.set_margin_top(14);
-    add_inner.set_margin_bottom(14);
-    add_inner.set_margin_start(16);
-    add_inner.set_margin_end(16);
 
-    let add_hdr = GtkBox::new(Orientation::Horizontal, 10);
-    let add_title = Label::new(Some("Add User"));
-    add_title.add_css_class("row-title");
-    add_title.set_hexpand(true);
-    add_title.set_halign(Align::Start);
+    let (u_row, _) = make_setting_row("Username", "Lowercase letters, digits, '_' or '-'");
+    let uname_entry = Entry::new();
+    uname_entry.set_placeholder_text(Some("e.g. alex"));
+    uname_entry.set_size_request(240, -1);
+    uname_entry.set_valign(Align::Center);
+    uname_entry.add_css_class("glass-entry");
+    u_row.append(&uname_entry);
+    add_group.append(&u_row);
+    add_group.append(&make_row_sep());
 
+    let (up_row, _) = make_setting_row("Password", "Initial login password");
+    let upw_entry = Entry::new();
+    upw_entry.set_placeholder_text(Some("Enter password"));
+    upw_entry.set_visibility(false);
+    upw_entry.set_size_request(240, -1);
+    upw_entry.set_valign(Align::Center);
+    upw_entry.add_css_class("glass-entry");
+    up_row.append(&upw_entry);
+    add_group.append(&up_row);
+    add_group.append(&make_row_sep());
+
+    let (role_row, _) = make_setting_row("Account Type", "Admin accounts join the wheel group");
     let is_admin = Rc::new(std::cell::Cell::new(false));
     let role_track = GtkBox::new(Orientation::Horizontal, 2);
     role_track.add_css_class("seg-track");
+    role_track.set_valign(Align::Center);
     let std_btn = Button::with_label("Standard");
     std_btn.add_css_class("seg-btn");
     std_btn.add_css_class("active");
@@ -1804,31 +1860,16 @@ fn build_users_page() -> GtkBox {
     }
     role_track.append(&std_btn);
     role_track.append(&adm_btn);
-    add_hdr.append(&add_title);
-    add_hdr.append(&role_track);
-    add_inner.append(&add_hdr);
+    role_row.append(&role_track);
+    add_group.append(&role_row);
+    add_group.append(&make_row_sep());
 
-    let add_row = GtkBox::new(Orientation::Horizontal, 8);
-    let uname_entry = Entry::new();
-    uname_entry.set_placeholder_text(Some("Username (e.g. alex)"));
-    uname_entry.set_hexpand(true);
-    uname_entry.add_css_class("field-entry");
-
-    let upw_entry = Entry::new();
-    upw_entry.set_placeholder_text(Some("Password"));
-    upw_entry.set_visibility(false);
-    upw_entry.set_hexpand(true);
-    upw_entry.add_css_class("field-entry");
-
-    let add_btn = Button::with_label("Add");
+    let (add_act_row, _) = make_setting_row("Add User", "Create home directory and configure account");
+    let add_btn = Button::with_label("Add User");
     add_btn.add_css_class("pill-btn");
     add_btn.set_valign(Align::Center);
-
-    add_row.append(&uname_entry);
-    add_row.append(&upw_entry);
-    add_row.append(&add_btn);
-    add_inner.append(&add_row);
-    add_group.append(&add_inner);
+    add_act_row.append(&add_btn);
+    add_group.append(&add_act_row);
     page.append(&add_group);
 
     {
