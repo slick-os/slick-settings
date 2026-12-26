@@ -1397,6 +1397,150 @@ fn build_mouse_page() -> GtkBox {
     page
 }
 
+fn make_input_bool_row(title: &str, subtitle: &str, key: &'static str, default_on: bool) -> GtkBox {
+    let (row, _) = make_setting_row(title, subtitle);
+    let track = GtkBox::new(Orientation::Horizontal, 2);
+    track.add_css_class("seg-track");
+    track.set_valign(Align::Center);
+    let is_on = get_wayfire_input_key(key)
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(default_on);
+    let off_btn = Button::with_label("Off");
+    off_btn.add_css_class("seg-btn");
+    let on_btn = Button::with_label("On");
+    on_btn.add_css_class("seg-btn");
+    if is_on {
+        on_btn.add_css_class("active");
+    } else {
+        off_btn.add_css_class("active");
+    }
+    {
+        let on_c = on_btn.clone();
+        let off_c = off_btn.clone();
+        off_btn.connect_clicked(move |_| {
+            set_wayfire_input_key(key, "false");
+            off_c.add_css_class("active");
+            on_c.remove_css_class("active");
+        });
+    }
+    {
+        let on_c = on_btn.clone();
+        let off_c = off_btn.clone();
+        on_btn.connect_clicked(move |_| {
+            set_wayfire_input_key(key, "true");
+            on_c.add_css_class("active");
+            off_c.remove_css_class("active");
+        });
+    }
+    track.append(&off_btn);
+    track.append(&on_btn);
+    row.append(&track);
+    row
+}
+
+fn build_touchpad_page() -> GtkBox {
+    let page = GtkBox::new(Orientation::Vertical, 16);
+    page.add_css_class("content-pane");
+    page.set_valign(Align::Start);
+
+    let group = GtkBox::new(Orientation::Vertical, 0);
+    group.add_css_class("settings-group");
+
+    group.append(&make_input_bool_row(
+        "Tap to Click",
+        "Tap touchpad surface to click",
+        "tap_to_click",
+        true,
+    ));
+    group.append(&make_row_sep());
+
+    group.append(&make_input_bool_row(
+        "Natural Scrolling",
+        "Move content in the same direction as your fingers",
+        "natural_scroll",
+        false,
+    ));
+    group.append(&make_row_sep());
+
+    group.append(&make_input_bool_row(
+        "Disable While Typing",
+        "Ignore accidental touches while typing on keyboard",
+        "disable_touchpad_while_typing",
+        true,
+    ));
+    group.append(&make_row_sep());
+
+    group.append(&make_input_bool_row(
+        "Disable With Mouse",
+        "Turn off touchpad when an external mouse is plugged in",
+        "disable_touchpad_while_mouse",
+        false,
+    ));
+    group.append(&make_row_sep());
+
+    // Pointer speed
+    let (speed_row, _) = make_setting_row("Pointer Speed", "Adjust touchpad cursor sensitivity");
+    let speed_box = GtkBox::new(Orientation::Horizontal, 10);
+    speed_box.set_valign(Align::Center);
+    let cur_speed = get_wayfire_input_key("touchpad_cursor_speed")
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(0.0)
+        .clamp(-1.0, 1.0);
+    let speed_lbl = Label::new(Some(&format!("{cur_speed:+.2}")));
+    speed_lbl.add_css_class("row-sub");
+    speed_lbl.set_width_chars(5);
+    let speed_scale = Scale::with_range(Orientation::Horizontal, -1.0, 1.0, 0.05);
+    speed_scale.set_value(cur_speed);
+    speed_scale.set_draw_value(false);
+    speed_scale.set_size_request(180, -1);
+    speed_scale.set_valign(Align::Center);
+    {
+        let lbl = speed_lbl.clone();
+        speed_scale.connect_value_changed(move |s| {
+            let v = (s.value() * 20.0).round() / 20.0;
+            lbl.set_text(&format!("{v:+.2}"));
+            set_wayfire_input_key("touchpad_cursor_speed", &format!("{v:.2}"));
+        });
+    }
+    speed_box.append(&speed_lbl);
+    speed_box.append(&speed_scale);
+    speed_row.append(&speed_box);
+    group.append(&speed_row);
+    group.append(&make_row_sep());
+
+    // Scroll speed
+    let (scroll_row, _) = make_setting_row("Scroll Speed", "Two-finger scrolling speed multiplier");
+    let scroll_box = GtkBox::new(Orientation::Horizontal, 10);
+    scroll_box.set_valign(Align::Center);
+    let cur_scroll = get_wayfire_input_key("touchpad_scroll_speed")
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(1.0)
+        .clamp(0.2, 3.0);
+    let scroll_lbl = Label::new(Some(&format!("{cur_scroll:.1}x")));
+    scroll_lbl.add_css_class("row-sub");
+    scroll_lbl.set_width_chars(5);
+    let scroll_scale = Scale::with_range(Orientation::Horizontal, 0.2, 3.0, 0.1);
+    scroll_scale.set_value(cur_scroll);
+    scroll_scale.set_draw_value(false);
+    scroll_scale.set_size_request(180, -1);
+    scroll_scale.set_valign(Align::Center);
+    {
+        let lbl = scroll_lbl.clone();
+        scroll_scale.connect_value_changed(move |s| {
+            let v = (s.value() * 10.0).round() / 10.0;
+            lbl.set_text(&format!("{v:.1}x"));
+            set_wayfire_input_key("touchpad_scroll_speed", &format!("{v:.1}"));
+        });
+    }
+    scroll_box.append(&scroll_lbl);
+    scroll_box.append(&scroll_scale);
+    scroll_row.append(&scroll_box);
+    group.append(&scroll_row);
+
+    page.append(&group);
+    page
+}
+
 fn build_power_page() -> GtkBox {
     let page = GtkBox::new(Orientation::Vertical, 16);
     page.add_css_class("content-pane");
@@ -1551,6 +1695,7 @@ fn build_ui(app: &Application) {
     let nav_display = make_nav_button(ICON_APPEARANCE, "Display");
     let nav_keyboard = make_nav_button(ICON_ABOUT, "Keyboard");
     let nav_mouse = make_nav_button(ICON_ABOUT, "Mouse");
+    let nav_touchpad = make_nav_button(ICON_ABOUT, "Touchpad");
     let nav_datetime = make_nav_button(ICON_ABOUT, "Date & Time");
     let nav_power = make_nav_button(ICON_POWER, "Power");
     let nav_appearance = make_nav_button(ICON_APPEARANCE, "Appearance");
@@ -1564,6 +1709,7 @@ fn build_ui(app: &Application) {
         &nav_display,
         &nav_keyboard,
         &nav_mouse,
+        &nav_touchpad,
         &nav_datetime,
         &nav_power,
         &nav_appearance,
@@ -1943,6 +2089,10 @@ fn build_ui(app: &Application) {
     let mouse_page = build_mouse_page();
     stack.add_named(&wrap_scroll(&mouse_page), Some("mouse"));
 
+    // Touchpad page
+    let touchpad_page = build_touchpad_page();
+    stack.add_named(&wrap_scroll(&touchpad_page), Some("touchpad"));
+
     // Date & Time page
     let datetime_page = build_datetime_page();
     stack.add_named(&wrap_scroll(&datetime_page), Some("datetime"));
@@ -2255,6 +2405,7 @@ fn build_ui(app: &Application) {
         (nav_display.clone(), "display", "Display"),
         (nav_keyboard.clone(), "keyboard", "Keyboard"),
         (nav_mouse.clone(), "mouse", "Mouse"),
+        (nav_touchpad.clone(), "touchpad", "Touchpad"),
         (nav_datetime.clone(), "datetime", "Date & Time"),
         (nav_power.clone(), "power", "Power"),
         (nav_appearance.clone(), "appearance", "Appearance"),
