@@ -16,12 +16,6 @@ const LOGO_PNG: &[u8] = include_bytes!("../../slick-shell/assets/logo.png");
 const ICON_SEARCH: &[u8] = include_bytes!("../../slick-shell/assets/search.png");
 const ICON_MENU: &[u8] = include_bytes!("../../slick-shell/assets/menu.png");
 const ICON_BACK: &[u8] = include_bytes!("../../slick-shell/assets/back.png");
-const ICON_NET: &[u8] = include_bytes!("../../slick-shell/assets/net.png");
-const ICON_BLUETOOTH: &[u8] = include_bytes!("../../slick-shell/assets/bluetooth.png");
-const ICON_SOUND: &[u8] = include_bytes!("../../slick-shell/assets/sound.png");
-const ICON_POWER: &[u8] = include_bytes!("../../slick-shell/assets/power.png");
-const ICON_APPEARANCE: &[u8] = include_bytes!("../../slick-shell/assets/appearance.png");
-const ICON_ABOUT: &[u8] = include_bytes!("../../slick-shell/assets/about.png");
 const CSS_LIGHT: &str = include_str!("style_light.css");
 const CSS_DARK: &str = include_str!("style_dark.css");
 
@@ -143,11 +137,12 @@ fn image_from_png(bytes: &'static [u8], size: i32) -> Image {
     img
 }
 
-fn make_nav_button(icon: &'static [u8], title: &str) -> Button {
+fn make_nav_button(icon_name: &str, title: &str) -> Button {
     let btn = Button::new();
     btn.add_css_class("nav-btn");
     let row = GtkBox::new(Orientation::Horizontal, 10);
-    let ic = image_from_png(icon, 16);
+    let ic = Image::from_icon_name(icon_name);
+    ic.set_pixel_size(16);
     let lbl = Label::new(Some(title));
     lbl.set_halign(Align::Start);
     row.append(&ic);
@@ -1634,8 +1629,14 @@ fn populate_users_list(list_box: &GtkBox, cur_user: &str, status_lbl: &Label) {
         .filter(|(u, _, _, _)| u != cur_user)
         .collect();
     if others.is_empty() {
-        let (row, _) = make_setting_row("Other Accounts", "No other local accounts yet");
-        list_box.append(&row);
+        let empty = Label::new(Some("No other local accounts yet"));
+        empty.add_css_class("row-sub");
+        empty.set_halign(Align::Start);
+        empty.set_margin_top(12);
+        empty.set_margin_bottom(12);
+        empty.set_margin_start(16);
+        empty.set_margin_end(16);
+        list_box.append(&empty);
         return;
     }
     for (idx, (uname, uid, home, shell)) in others.iter().enumerate() {
@@ -1797,15 +1798,25 @@ fn build_users_page() -> GtkBox {
         });
     }
 
-    // 3. Other Accounts list
-    let list_group = GtkBox::new(Orientation::Vertical, 0);
-    list_group.add_css_class("settings-group");
-    populate_users_list(&list_group, &cur_user, &status_lbl);
-    page.append(&list_group);
+    // 3. Other Accounts + collapsible Add User form (single unified card)
+    let accounts_card = GtkBox::new(Orientation::Vertical, 0);
+    accounts_card.add_css_class("settings-group");
 
-    // 4. Add User card (clean grouped rows)
-    let add_group = GtkBox::new(Orientation::Vertical, 0);
-    add_group.add_css_class("settings-group");
+    let (hdr_row, _) = make_setting_row("Other Accounts", "Manage additional local users");
+    let toggle_add_btn = Button::with_label("+ Add User");
+    toggle_add_btn.add_css_class("pill-btn");
+    toggle_add_btn.set_valign(Align::Center);
+    hdr_row.append(&toggle_add_btn);
+    accounts_card.append(&hdr_row);
+    accounts_card.append(&make_row_sep());
+
+    let list_box = GtkBox::new(Orientation::Vertical, 0);
+    populate_users_list(&list_box, &cur_user, &status_lbl);
+    accounts_card.append(&list_box);
+
+    let add_form = GtkBox::new(Orientation::Vertical, 0);
+    add_form.set_visible(false);
+    add_form.append(&make_row_sep());
 
     let (u_row, _) = make_setting_row("Username", "Lowercase letters, digits, '_' or '-'");
     let uname_entry = Entry::new();
@@ -1814,8 +1825,8 @@ fn build_users_page() -> GtkBox {
     uname_entry.set_valign(Align::Center);
     uname_entry.add_css_class("glass-entry");
     u_row.append(&uname_entry);
-    add_group.append(&u_row);
-    add_group.append(&make_row_sep());
+    add_form.append(&u_row);
+    add_form.append(&make_row_sep());
 
     let (up_row, _) = make_setting_row("Password", "Initial login password");
     let upw_entry = Entry::new();
@@ -1825,8 +1836,8 @@ fn build_users_page() -> GtkBox {
     upw_entry.set_valign(Align::Center);
     upw_entry.add_css_class("glass-entry");
     up_row.append(&upw_entry);
-    add_group.append(&up_row);
-    add_group.append(&make_row_sep());
+    add_form.append(&up_row);
+    add_form.append(&make_row_sep());
 
     let (role_row, _) = make_setting_row("Account Type", "Admin accounts join the wheel group");
     let is_admin = Rc::new(std::cell::Cell::new(false));
@@ -1861,24 +1872,51 @@ fn build_users_page() -> GtkBox {
     role_track.append(&std_btn);
     role_track.append(&adm_btn);
     role_row.append(&role_track);
-    add_group.append(&role_row);
-    add_group.append(&make_row_sep());
+    add_form.append(&role_row);
+    add_form.append(&make_row_sep());
 
-    let (add_act_row, _) = make_setting_row("Add User", "Create home directory and configure account");
-    let add_btn = Button::with_label("Add User");
+    let (add_act_row, _) = make_setting_row("Create Account", "Sets up home directory and login");
+    let act_btns = GtkBox::new(Orientation::Horizontal, 8);
+    act_btns.set_valign(Align::Center);
+    let cancel_btn = Button::with_label("Cancel");
+    cancel_btn.add_css_class("pill-btn");
+    let add_btn = Button::with_label("Create User");
     add_btn.add_css_class("pill-btn");
-    add_btn.set_valign(Align::Center);
-    add_act_row.append(&add_btn);
-    add_group.append(&add_act_row);
-    page.append(&add_group);
+    act_btns.append(&cancel_btn);
+    act_btns.append(&add_btn);
+    add_act_row.append(&act_btns);
+    add_form.append(&add_act_row);
+
+    accounts_card.append(&add_form);
+    page.append(&accounts_card);
+
+    {
+        let af = add_form.clone();
+        let tb = toggle_add_btn.clone();
+        toggle_add_btn.connect_clicked(move |_| {
+            let show = !af.is_visible();
+            af.set_visible(show);
+            tb.set_label(if show { "Close" } else { "+ Add User" });
+        });
+    }
+    {
+        let af = add_form.clone();
+        let tb = toggle_add_btn.clone();
+        cancel_btn.connect_clicked(move |_| {
+            af.set_visible(false);
+            tb.set_label("+ Add User");
+        });
+    }
 
     {
         let ue = uname_entry.clone();
         let pe = upw_entry.clone();
         let ia = Rc::clone(&is_admin);
         let st = status_lbl.clone();
-        let lb = list_group.clone();
+        let lb = list_box.clone();
         let cu = cur_user.clone();
+        let af = add_form.clone();
+        let tb = toggle_add_btn.clone();
         add_btn.connect_clicked(move |_| {
             let uname = ue.text().trim().to_string();
             let pw = pe.text().to_string();
@@ -1903,6 +1941,8 @@ fn build_users_page() -> GtkBox {
                     Ok(()) => {
                         ue.set_text("");
                         pe.set_text("");
+                        af.set_visible(false);
+                        tb.set_label("+ Add User");
                         st.set_text(&format!("Added user '{uname}'"));
                         populate_users_list(&lb, &cu, &st);
                     }
@@ -2072,18 +2112,18 @@ fn build_ui(app: &Application) {
         });
     }
 
-    let nav_network = make_nav_button(ICON_NET, "Network");
-    let nav_bluetooth = make_nav_button(ICON_BLUETOOTH, "Bluetooth");
-    let nav_sound = make_nav_button(ICON_SOUND, "Sound");
-    let nav_display = make_nav_button(ICON_APPEARANCE, "Display");
-    let nav_keyboard = make_nav_button(ICON_ABOUT, "Keyboard");
-    let nav_mouse = make_nav_button(ICON_ABOUT, "Mouse");
-    let nav_touchpad = make_nav_button(ICON_ABOUT, "Touchpad");
-    let nav_users = make_nav_button(ICON_ABOUT, "Users");
-    let nav_datetime = make_nav_button(ICON_ABOUT, "Date & Time");
-    let nav_power = make_nav_button(ICON_POWER, "Power");
-    let nav_appearance = make_nav_button(ICON_APPEARANCE, "Appearance");
-    let nav_about = make_nav_button(ICON_ABOUT, "About PC");
+    let nav_network = make_nav_button("network-wireless-symbolic", "Network");
+    let nav_bluetooth = make_nav_button("bluetooth-active-symbolic", "Bluetooth");
+    let nav_sound = make_nav_button("audio-volume-high-symbolic", "Sound");
+    let nav_display = make_nav_button("video-display-symbolic", "Display");
+    let nav_keyboard = make_nav_button("input-keyboard-symbolic", "Keyboard");
+    let nav_mouse = make_nav_button("input-mouse-symbolic", "Mouse");
+    let nav_touchpad = make_nav_button("input-touchpad-symbolic", "Touchpad");
+    let nav_users = make_nav_button("system-users-symbolic", "Users");
+    let nav_datetime = make_nav_button("preferences-system-time-symbolic", "Date & Time");
+    let nav_power = make_nav_button("system-shutdown-symbolic", "Power");
+    let nav_appearance = make_nav_button("preferences-desktop-appearance-symbolic", "Appearance");
+    let nav_about = make_nav_button("dialog-information-symbolic", "About PC");
     nav_appearance.add_css_class("active");
 
     for b in [
